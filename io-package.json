@@ -1,8 +1,21 @@
 {
   "common": {
     "name": "syrconnectapp",
-    "version": "1.0.4",
+    "version": "1.0.5",
     "news": {
+      "1.0.5": {
+        "en": "Add backend selection (SYR Connect / Conel CLEAR PRO) - Conel accounts use api.conelclearpro.de\nFix: handle rejected login gracefully instead of throwing (log server message, no TypeError)",
+        "de": "Backend-Auswahl hinzufügen (SYR Connect/Conel CLEAR PRO) — Conel-Konten nutzen api.conelclearpro.de\nFix: Abgelehnte Anmeldung gut behandeln statt auswerfen (Log-Servermeldung, kein TypeError)",
+        "ru": "Добавьте выбор серверной части (SYR Connect/Conel CLEAR PRO) — учетные записи Conel используют api.conelclearpro.de\nИсправлено: корректно обрабатывайте отклоненный логин, а не выбрасывайте его (сообщение на сервере журнала, без TypeError)",
+        "pt": "Adicionar seleção de backend (SYR Connect/Conel CLEAR PRO) - Conel usa api.conelclearpro.de\nCorreção: use o login rejeitado sem problemas (mensagem do servidor de log, sem TypeError)",
+        "nl": "Backend selectie toevoegen (SYR Connect/Conel CLEAR PRO) - Conel-accounts gebruiken api.conelclearpro.de\nFix: wees netjes om met een geweigerde aanmelding in plaats van te gooien (serverbericht in logbestand, geen TypeError)",
+        "fr": "Ajouter un backend (SYR Connect/Conel CLEAR PRO) - Les comptes Conel utilisent api.conelclearpro.de\nCorrectif : gérez les connexions refusées avec élégance au lieu de lancer (log server, no TypeError)",
+        "it": "Aggiungi selezione backend (SYR Connect/Conel CLEAR PRO) - Gli account Conel usano api.conelclearpro.de\nCorrezione: gestisce con garbo il login rifiutato (log server, no TypeError)",
+        "es": "Añadir selección de backend (SYR Connect/Conel CLEAR PRO): las cuentas de Conel usan api.conelclearpro.de\nSolución: gestionar bien el inicio de sesión rechazado en lugar de lanzar (mensaje del servidor de registro, sin TypeError)",
+        "pl": "Dodaj wybór zaplecza (SYR Connect/Conel CLEAR PRO) - Konta Conel używają api.conelclearpro.de\nPoprawka: obsłużyć odrzucone logowanie z wdziękiem zamiast rzucać (wiadomość serwera dziennika, brak TypeError)",
+        "uk": "Додати вибір сервера (SYR Connect/Conel CLEAR PRO) - облікові записи Conel використовують api.conelclearpro.de\nВиправлено: обробляти відхилений вхід граціозно замість кидання (повідомлення сервера журналу, без TypeError)",
+        "zh-cn": "添加后端选项（SYR Connect/Conel CLEAR PRO）-Conel 账户使用 api.conelclearpro.de\n修复：优雅地处理被拒绝的登录而不是抛出（日志服务器消息，没有 TypeError）"
+      },
       "1.0.4": {
         "en": "Fix: Alarm acknowledge before opening valve (send clrALA/setALA together with setAB in one request)\nAuto-detect alarm clear method based on device type (getTYP >= 1100 uses set, older uses clr)\nAuto-detect correct statistics endpoint based on device type (SafeT, LexPlus, SafeTech, TrioLs, NeoSoft, MuCo, etc.)",
         "de": "Fix: Alarmbestätigung vor dem Öffnen des Ventils (senden clrALA/setALA zusammen mit setAB in einer Anfrage)\nAutomatische Erkennung korrekter Statistiken Endpunkt basierend auf Gerätetyp (SafeT, LexPlus, SafeTech, TrioLs, NeoSoft, MuCo, etc.)",

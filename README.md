@@ -49,7 +49,7 @@ to set the profile to absence or present
     Placeholder for the next version (at the beginning of the line):
     ### **WORK IN PROGRESS**
 -->
-### **WORK IN PROGRESS**
+### 1.0.5 (2026-09-16)
 
 - Add backend selection (SYR Connect / Conel CLEAR PRO) - Conel accounts use api.conelclearpro.de
 - Fix: handle rejected login gracefully instead of throwing (log server message, no TypeError)
