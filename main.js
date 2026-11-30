@@ -62,6 +62,10 @@ class Syrconnectapp extends utils.Adapter {
 
     this.updateInterval = null;
     this.session = {};
+    // axios has no timeout by default (0 = wait forever). A request to the cloud that never gets an answer would
+    // block the adapter for good: at startup getProjects() would never return, and onReady() would never set up
+    // the intervals.
+    this.requestClient.defaults.timeout = 30 * 1000;
     this.subscribeStates('*');
     this.log.info('Get projects and devices');
     await this.getProjects();
@@ -213,7 +217,16 @@ class Syrconnectapp extends utils.Adapter {
           const deviceAttrs = device._attributes || device;
           const id = deviceAttrs.dclg;
 
-          this.deviceArray.push({ id: deviceAttrs.dclg, pg: projectId, dk: parseInt(deviceAttrs.dk) || 0 });
+          // getProjects() runs again on every new login (weekly and when the cloud rejects the session token,
+          // see sendRequest()) and reads the device list again: update a known device instead of adding it a
+          // second time, which would poll it twice
+          const deviceInfo = { id: deviceAttrs.dclg, pg: projectId, dk: parseInt(deviceAttrs.dk) || 0 };
+          const knownIndex = this.deviceArray.findIndex((d) => d.id === deviceInfo.id);
+          if (knownIndex === -1) {
+            this.deviceArray.push(deviceInfo);
+          } else {
+            this.deviceArray[knownIndex] = deviceInfo;
+          }
           const name = deviceAttrs.dfw;
 
           await this.extendObject(projectId + '.' + id, {
@@ -270,29 +283,18 @@ class Syrconnectapp extends utils.Adapter {
       });
   }
   async updateDevices() {
+    // Without a session token or devices (e.g. the cloud was not reachable at startup, or the device list failed)
+    // nothing would be polled until the weekly login of refreshTokenInterval. Log in again at every poll until it
+    // works. An account without devices logs in at every poll, which does no harm.
+    if (!this.session.id || this.deviceArray.length === 0) {
+      await this.relogin();
+    }
     for (const device of this.deviceArray) {
       this.log.debug('Update device: ' + device.id);
-      let payload = `<?xml version="1.0" encoding="utf-8"?><sc><si v="App-3.7.10-de-DE-iOS-iPhone-15.8.3-${this.backend.pkg}" /><us ug="${this.session.id}" /><col><dcl dclg="${device.id}" fref="1" /></col></sc>`;
-      this.checksum.resetChecksum();
-      this.checksum.addXmlToChecksum(payload);
-      const checksum = this.checksum.getChecksum();
-      payload = payload.replace('</sc>', `<cs v="${checksum}"/></sc>`);
-      await this.requestClient({
-        method: 'post',
-        maxBodyLength: Infinity,
-        url: `https://${this.backend.host}/WebServices/SyrControlWebServiceTest2.asmx/GetDeviceCollectionStatus`,
-        headers: {
-          Host: this.backend.host,
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Connection: 'keep-alive',
-          Accept: '*/*',
-          'User-Agent': 'SYR/400 CFNetwork/1335.0.3.4 Darwin/21.6.0',
-          'Accept-Language': 'de-DE,de;q=0.9',
-        },
-        data: {
-          xml: payload,
-        },
-      })
+      await this.sendRequest(
+        `https://${this.backend.host}/WebServices/SyrControlWebServiceTest2.asmx/GetDeviceCollectionStatus`,
+        `<col><dcl dclg="${device.id}" fref="1" /></col>`,
+      )
         .then(async (res) => {
           this.log.debug(JSON.stringify(res.data));
           try {
@@ -339,27 +341,10 @@ class Syrconnectapp extends utils.Adapter {
       }
 
       for (const stat of statsConfig.payloads) {
-        let payload = `<?xml version="1.0" encoding="utf-8"?><sc><si v="App-3.7.10-de-DE-iOS-iPhone-15.8.3-${this.backend.pkg}" /><us ug="${this.session.id}" /><col><dcl dclg="${device.id}">${stat.sh}</dcl></col></sc>`;
-        this.checksum.resetChecksum();
-        this.checksum.addXmlToChecksum(payload);
-        const checksum = this.checksum.getChecksum();
-        payload = payload.replace('</sc>', `<cs v="${checksum}"/></sc>`);
-        await this.requestClient({
-          method: 'post',
-          maxBodyLength: Infinity,
-          url: statsConfig.url.startsWith('http') ? statsConfig.url : baseUrl + statsConfig.url,
-          headers: {
-            Host: this.backend.host,
-            'Content-Type': 'application/x-www-form-urlencoded',
-            Connection: 'keep-alive',
-            Accept: '*/*',
-            'User-Agent': 'SYR/400 CFNetwork/1335.0.3.4 Darwin/21.6.0',
-            'Accept-Language': 'de-DE,de;q=0.9',
-          },
-          data: {
-            xml: payload,
-          },
-        })
+        await this.sendRequest(
+          statsConfig.url.startsWith('http') ? statsConfig.url : baseUrl + statsConfig.url,
+          `<col><dcl dclg="${device.id}">${stat.sh}</dcl></col>`,
+        )
           .then(async (res) => {
             this.log.debug(JSON.stringify(res.data));
             try {
@@ -489,6 +474,79 @@ class Syrconnectapp extends utils.Adapter {
       payloads: [{ name: 'Wasser', sh: '<sh t="1" rtyp="1" lg="de" rg="DE" unit="l" />' }],
     };
   }
+  /**
+   * Sends a request with the current session token and checksum and returns the response.
+   * The cloud does not answer a rejected or expired session token with an HTTP error, but with HTTP 200 and only
+   * a message instead of the data, always in German:
+   * <msg v="Der Access-Token ist ungültig oder abgelaufen. Bitte loggen Sie sich erneut ein." hl="Ungültiger Token !" mtid="1" />
+   * The lifetime of a session is not known. On this answer the adapter logs in again and repeats the request once
+   * with the new token, so that a command is not lost. Only once: if the new token is rejected as well (e.g. during
+   * a cloud outage), the answer is handled like any other error and the next poll tries again.
+   *
+   * @param url URL of the web service method
+   * @param body XML elements after the session token, e.g. <col>...</col>
+   * @param [retry] Log in again and repeat the request when the token is rejected
+   */
+  async sendRequest(url, body, retry = true) {
+    let payload = `<?xml version="1.0" encoding="utf-8"?><sc><si v="App-3.7.10-de-DE-iOS-iPhone-15.8.3-${this.backend.pkg}" /><us ug="${this.session.id}" />${body}</sc>`;
+    this.checksum.resetChecksum();
+    this.checksum.addXmlToChecksum(payload);
+    const checksum = this.checksum.getChecksum();
+    payload = payload.replace('</sc>', `<cs v="${checksum}"/></sc>`);
+    this.log.debug('Payload: ' + payload);
+    const res = await this.requestClient({
+      method: 'post',
+      maxBodyLength: Infinity,
+      url: url,
+      headers: {
+        Host: this.backend.host,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Connection: 'keep-alive',
+        Accept: '*/*',
+        'User-Agent': 'SYR/400 CFNetwork/1335.0.3.4 Darwin/21.6.0',
+        'Accept-Language': 'de-DE,de;q=0.9',
+      },
+      data: {
+        xml: payload,
+      },
+    });
+    if (retry && this.isSessionRejected(res.data)) {
+      this.log.info('Session token rejected or expired, logging in again');
+      await this.relogin();
+      return this.sendRequest(url, body, false);
+    }
+    return res;
+  }
+  /**
+   * Returns true if the response is <msg mtid="1" />, the answer to a rejected or expired session token.
+   * mtid="1" does not tell a rejected token from other errors: during a cloud outage the answer is
+   * <msg v="An error has occurred." hl="Error" mtid="1" />. Then the new login fails as well, and the repeated
+   * request gets the same answer, which is logged as before.
+   *
+   * @param data Response body
+   */
+  isSessionRejected(data) {
+    try {
+      const parsed = JSON.parse(convert.xml2json(data, { compact: true, nativeTypeAttributes: true }));
+      const msg = parsed.sc && parsed.sc.msg;
+      return !!(msg && msg._attributes && msg._attributes.mtid === 1);
+    } catch {
+      return false;
+    }
+  }
+  /**
+   * Logs in again. A poll and a command can run at the same time and both get the rejection; they share one login
+   * instead of sending two, the second request waits for the first login. getProjects() also reads the device
+   * list again.
+   */
+  async relogin() {
+    if (!this.reloginPromise) {
+      this.reloginPromise = this.getProjects().finally(() => {
+        this.reloginPromise = null;
+      });
+    }
+    await this.reloginPromise;
+  }
   replaceAttributesTagWithChildren(json) {
     //replace attributes tag with children
     for (const key in json) {
@@ -567,29 +625,11 @@ class Syrconnectapp extends utils.Adapter {
           }
         }
 
-        let payload = `<?xml version="1.0" encoding="utf-8"?><sc><si v="App-3.7.10-de-DE-iOS-iPhone-15.8.3-${this.backend.pkg}" /><us ug="${this.session.id}" /><col><dcl dclg="${deviceId}" fref="1">${commands}</dcl></col></sc>`;
-        this.checksum.resetChecksum();
-        this.checksum.addXmlToChecksum(payload);
-        const checksum = this.checksum.getChecksum();
-        payload = payload.replace('</sc>', `<cs v="${checksum}"/></sc>`);
         this.log.debug('Send command: ' + command + ' with value: ' + value);
-        this.log.debug('Payload: ' + payload);
-        await this.requestClient({
-          method: 'post',
-          maxBodyLength: Infinity,
-          url: `https://${this.backend.host}/WebServices/SyrControlWebServiceTest2.asmx/SetDeviceCollectionStatus`,
-          headers: {
-            Host: this.backend.host,
-            'Content-Type': 'application/x-www-form-urlencoded',
-            Connection: 'keep-alive',
-            Accept: '*/*',
-            'User-Agent': 'SYR/400 CFNetwork/1335.0.3.4 Darwin/21.6.0',
-            'Accept-Language': 'de-DE,de;q=0.9',
-          },
-          data: {
-            xml: payload,
-          },
-        })
+        await this.sendRequest(
+          `https://${this.backend.host}/WebServices/SyrControlWebServiceTest2.asmx/SetDeviceCollectionStatus`,
+          `<col><dcl dclg="${deviceId}" fref="1">${commands}</dcl></col>`,
+        )
           .then(async (res) => {
             this.log.debug(JSON.stringify(res.data));
 
