@@ -85,7 +85,14 @@ class Syrconnectapp extends utils.Adapter {
   async getProjects() {
     //create timestamp format YYYY-MM-DD HH:MM:SS
     const timestamp = new Date().toISOString().replace(/T/, ' ').replace(/\..+/, '');
-    const payload = `<nfo v="${this.backend.appName}" version="3.7.10" osv="15.8.3" os="iOS" dn="iPhone" ts="${timestamp}" tzo="01:00:00" lng="de" reg="DE" /><usr n="${this.config.username}" v="${this.config.password}" />`;
+    // tzo is the UTC offset of the client, which the app sends with the login. It was always 01:00:00, which is
+    // wrong in summer in Germany (CEST, 02:00:00) and outside of Central Europe. Now it is the current offset of the
+    // local time zone including daylight saving time, in the format of the cloud: HH:MM:SS, no sign when positive,
+    // "-" when negative (e.g. 02:00:00, -05:00:00, 05:30:00).
+    const offset = -new Date().getTimezoneOffset();
+    const pad = (n) => String(n).padStart(2, '0');
+    const tzo = `${offset < 0 ? '-' : ''}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}:00`;
+    const payload = `<nfo v="${this.backend.appName}" version="3.7.10" osv="15.8.3" os="iOS" dn="iPhone" ts="${timestamp}" tzo="${tzo}" lng="de" reg="DE" /><usr n="${this.escapeXml(this.config.username)}" v="${this.escapeXml(this.config.password)}" />`;
     await this.requestClient({
       method: 'post',
       maxBodyLength: Infinity,
@@ -502,6 +509,18 @@ class Syrconnectapp extends utils.Adapter {
       }
     }
   }
+  /**
+   * Escapes a value for an XML attribute.
+   * The requests are built as strings. A password or a command value with &, <, > or a quote would make the XML
+   * invalid: the cloud rejects the login, and with a quote even addXmlToChecksum() fails, because it parses the
+   * request to compute the checksum. The cloud decodes the entities, and the checksum is computed over the decoded
+   * values, so the value arrives unchanged.
+   *
+   * @param value Value of the attribute
+   */
+  escapeXml(value) {
+    return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+  }
   encryptPayload(payload) {
     const cypher = crypto.createCipheriv('aes-256-cbc', this.key, this.iv);
     return cypher.update(payload, 'utf8', 'base64');
@@ -554,6 +573,8 @@ class Syrconnectapp extends utils.Adapter {
         if (state.val === true || state.val === false) {
           value = state.val ? 1 : 0;
         }
+        // The value is put into an XML attribute of the request, see escapeXml()
+        value = this.escapeXml(value);
 
         command = command.replace('get', 'set');
 
