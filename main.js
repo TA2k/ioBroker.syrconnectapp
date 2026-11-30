@@ -306,12 +306,13 @@ class Syrconnectapp extends utils.Adapter {
             delete jsonParsed.cs;
             delete jsonParsed.sc.cs;
             this.replaceAttributesTagWithChildren(jsonParsed.sc);
+            const deviceUnits = this.convertDeviceValues(device.id, jsonParsed.sc);
             this.json2iob.parse(device.pg + '.' + device.id + '.status', jsonParsed.sc, {
               preferedArrayName: 'n',
               channelName: 'Status',
               write: true,
               descriptions: description,
-              units: units,
+              units: { ...units, ...deviceUnits },
             });
           } catch (error) {
             this.log.error('Failed to parse response');
@@ -515,6 +516,153 @@ class Syrconnectapp extends utils.Adapter {
     return decrypted;
   }
   /**
+   * Returns the water hardness unit table (getWHU) of the device family, or undefined for devices without one.
+   * getWHU is a code, and every device family numbers the units differently (0 is always °dH). The table is used to
+   * store the unit instead of the code, to give getIWH/getOWH their unit, and to convert a unit written by the user
+   * back to the code.
+   *
+   * @param deviceId Device ID
+   */
+  getWhuUnitTable(deviceId) {
+    const device = this.deviceArray.find((d) => d.id === deviceId);
+    if (!device) {
+      return undefined;
+    }
+    // Water hardness units (getWHU) of the MultiController and the All-in-One+: code -> unit
+    const whuUnitsMultiController = {
+      0: '°dH',
+      1: '°e',
+      2: '°fH',
+      3: 'ppm',
+    };
+    // Water hardness units (getWHU) per device family: code -> unit
+    // - hardnessInDh: the MultiController keeps the water hardness (getIWH, getOWH) in °dH whatever getWHU says;
+    //   getWHU is only the unit of its display. The LEX, the All-in-One+ and the NeoSoft report the hardness in the
+    //   unit of getWHU.
+    // - hardnessDivisors: code -> divisor of the water hardness; the NeoSoft reports mmol/l in tenths (15 = 1.5)
+    const whuUnitTables = [
+      {
+        deviceKinds: [40, 80],
+        units: {
+          0: '°dH',
+          1: '°fH',
+          2: '°e',
+          3: 'mg/l CaCO₃',
+          4: 'ppm',
+          5: 'mmol/l',
+          6: 'mval/l',
+        },
+      },
+      {
+        deviceKinds: [160],
+        units: whuUnitsMultiController,
+      },
+      {
+        deviceKinds: [1500, 1501, 1502, 1503, 1504, 1505, 1506],
+        units: whuUnitsMultiController,
+        hardnessInDh: true,
+      },
+      {
+        deviceKinds: [1200, 1206, 1207, 1208, 1209, 1210, 1211, 1212, 1213, 1214, 1215, 1216, 1217, 1218, 1219, 1220, 1221, 1222],
+        units: {
+          0: '°dH',
+          1: 'mmol/l',
+          2: '°fH',
+        },
+        hardnessDivisors: {
+          1: 10,
+        },
+      },
+    ];
+    return whuUnitTables.find((table) => table.deviceKinds.includes(device.dk));
+  }
+
+  /**
+   * Converts raw values to the units of lib/units.js, so that every device reports the same unit.
+   * The devices report some values in different units or formats, and lib/units.js can only give one unit per key.
+   * The conversions:
+   * - getFLO: l/h; the LEX family (dk 40 and 80) reports l/min, e.g. 4 = 240 l/h
+   * - getCYT: minutes; the LEX family reports mm:ss, e.g. 12:30 = 12.5 min
+   * - getPRS: bar; all devices report 1/10 bar, e.g. 40 = 4.0 bar
+   * - getWHU: the unit of the water hardness instead of its code, e.g. 0 = °dH; the codes differ per device family
+   * - getIWH, getOWH: in the unit of getWHU; the NeoSoft family reports mmol/l in tenths, e.g. 15 = 1.5 mmol/l
+   * - getLAR: UNIX timestamp in UTC; the LEXplus (dk 80) reports its local time as UNIX timestamp, read in the local
+   *   time zone.
+   * A value with a pending value (s) takes the pending value first, see the comment in the code.
+   *
+   * @param deviceId Device ID
+   * @param status Status after replaceAttributesTagWithChildren()
+   * @returns Units of this device that differ from lib/units.js, e.g. { getIWH: '°fH', getOWH: '°fH' }
+   */
+  convertDeviceValues(deviceId, status) {
+    if (!status.dvs || !status.dvs.d) {
+      return {};
+    }
+    // Device kinds (dk) that report the flow (getFLO) in l/min: LEX, L10-L100, i-LEX (40), LEXplus10/10S/10SL (80);
+    // all other devices report l/h
+    const flowPerMinuteDeviceKinds = [40, 80];
+    const device = this.deviceArray.find((d) => d.id === deviceId);
+    const flowPerMinute = !!device && flowPerMinuteDeviceKinds.includes(device.dk);
+    // Device kinds (dk) that report the last regeneration (getLAR) in local time instead of UTC: the LEXplus (80).
+    // Read as UTC, its value is one hour late in winter and two hours in summer (Germany).
+    const localTimeDeviceKinds = [80];
+    const localTime = !!device && localTimeDeviceKinds.includes(device.dk);
+    const whuUnitTable = this.getWhuUnitTable(deviceId);
+    const values = [].concat(status.dvs.d).flatMap((d) => [].concat(d.c || []));
+    // A value can have a pending value s: the cloud has set it (e.g. a command), but the device has not applied it
+    // yet. A battery-powered SafeFloor applies a setting only when it connects, up to 12 hours later, and the valve
+    // (getAB) needs 60-120 seconds to move. The app shows s; once the device has applied it, s disappears and v holds
+    // the new value. Without this, the state kept the old value, and
+    // json2iob stored the element as a channel <key> with v and s, which kept stale values after s had disappeared.
+    // Done first for all values, so that a pending getWHU also decides the unit of the hardness, and a pending value
+    // is converted like the others.
+    for (const value of values) {
+      if (value.s !== undefined) {
+        value.v = value.s;
+        delete value.s;
+      }
+    }
+    const whuValue = values.find((value) => value.n === 'getWHU');
+    const whuCode = whuValue ? Number(whuValue.v) : undefined;
+    const hardnessUnit = whuUnitTable && (whuUnitTable.hardnessInDh ? '°dH' : whuUnitTable.units[whuCode]);
+    const hardnessDivisor = (whuUnitTable && whuUnitTable.hardnessDivisors && whuUnitTable.hardnessDivisors[whuCode]) || 1;
+    for (const value of values) {
+      if (value.n === 'getFLO' && flowPerMinute && !isNaN(Number(value.v))) {
+        value.v = Number(value.v) * 60;
+      }
+      if (value.n === 'getPRS' && !isNaN(Number(value.v))) {
+        value.v = Number(value.v) / 10;
+      }
+      if (value.n === 'getWHU' && whuUnitTable && whuUnitTable.units[Number(value.v)]) {
+        value.v = whuUnitTable.units[Number(value.v)];
+      }
+      if ((value.n === 'getIWH' || value.n === 'getOWH') && hardnessDivisor !== 1 && !isNaN(Number(value.v))) {
+        value.v = Number(value.v) / hardnessDivisor;
+      }
+      // 0 means no regeneration yet. new Date(year, month, ...) reads the wall time in the local time zone of the
+      // adapter, with the offset of that day, also across the change of daylight saving time. A LEXplus in another
+      // time zone than the adapter is off by the difference.
+      if (value.n === 'getLAR' && localTime && Number(value.v) > 0) {
+        const wallTime = new Date(Number(value.v) * 1000);
+        value.v =
+          new Date(
+            wallTime.getUTCFullYear(),
+            wallTime.getUTCMonth(),
+            wallTime.getUTCDate(),
+            wallTime.getUTCHours(),
+            wallTime.getUTCMinutes(),
+            wallTime.getUTCSeconds(),
+          ).getTime() / 1000;
+      }
+      const cyt = value.n === 'getCYT' && /^(\d+):(\d{2})$/.exec(String(value.v).trim());
+      if (cyt) {
+        value.v = Number(cyt[1]) + Number(cyt[2]) / 60;
+      }
+    }
+    return hardnessUnit ? { getIWH: hardnessUnit, getOWH: hardnessUnit } : {};
+  }
+
+  /**
    * Is called when adapter shuts down - callback has to be called under any circumstances!
    * @param {() => void} callback
    */
@@ -548,6 +696,16 @@ class Syrconnectapp extends utils.Adapter {
         if (command === 'Refresh') {
           this.updateDevices();
           return;
+        }
+        // getWHU is stored as unit (see convertDeviceValues()), but the device takes the code of the unit, and the
+        // codes differ per device family. Writing a unit (e.g. °fH) sends its code; a code written directly is sent
+        // unchanged.
+        if (command === 'getWHU') {
+          const whuUnitTable = this.getWhuUnitTable(deviceId);
+          const code = whuUnitTable && Object.keys(whuUnitTable.units).find((key) => whuUnitTable.units[key] === state.val);
+          if (code !== undefined) {
+            state = { ...state, val: Number(code) };
+          }
         }
 
         let value = state.val;
@@ -603,12 +761,13 @@ class Syrconnectapp extends utils.Adapter {
             delete jsonParsed.cs;
             delete jsonParsed.sc.cs;
             this.replaceAttributesTagWithChildren(jsonParsed.sc);
+            const deviceUnits = this.convertDeviceValues(deviceId, jsonParsed.sc);
             this.json2iob.parse(projectId + '.' + deviceId + '.status', jsonParsed.sc, {
               preferedArrayName: 'n',
               channelName: 'Status',
               write: true,
               descriptions: description,
-              units: units,
+              units: { ...units, ...deviceUnits },
             });
           })
           .catch((error) => {
@@ -633,7 +792,9 @@ class Syrconnectapp extends utils.Adapter {
       return null;
     }
     const alarmValue = String(alarmState.val).trim().toLowerCase();
-    const noAlarmValues = ['', '0', '00', '0000', 'ff', 'a0x0000'];
+    // Values of getALA/getALM that mean no alarm: FF after a reset, 255 is the same as a decimal number, A0x0000 on
+    // the SafeFloor. xml-js turns numbers into numbers ("00" becomes 0).
+    const noAlarmValues = ['', '0', '00', 'ff', 'a0x0000', '255'];
     if (noAlarmValues.includes(alarmValue)) {
       return null;
     }
