@@ -49,6 +49,11 @@ to set the profile to absence or present
     Placeholder for the next version (at the beginning of the line):
     ### **WORK IN PROGRESS**
 -->
+### **WORK IN PROGRESS**
+
+- Add backends Sanibel comfort CONNECT, concept CONNECT, DITECH Haustechnik, Optima CONNECT, RWC MultiSafe and POLYGONVATRO Connect
+- Use the AES key and IV of the selected backend to decrypt the login response (RWC MultiSafe and POLYGONVATRO use their own)
+
 ### 1.0.5 (2026-09-16)
 
 - Add backend selection (SYR Connect / Conel CLEAR PRO) - Conel accounts use api.conelclearpro.de
