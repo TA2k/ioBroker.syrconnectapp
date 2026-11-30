@@ -557,6 +557,18 @@ class Syrconnectapp extends utils.Adapter {
 
         command = command.replace('get', 'set');
 
+        // Regenerate now (remote.setSIR) is a boolean button. The generic conversion above would send true as
+        // setSIR 1, but setSIR 0 starts a regeneration and 1 stops it (LEX Plus); false would even start one. So false
+        // sends nothing, and true sends the command of buildRegenerateCommand(), which depends on the device.
+        if (id.split('.')[4] === 'remote' && command === 'setSIR') {
+          if (!state.val) {
+            return;
+          }
+          const regenerateCommand = await this.buildRegenerateCommand(projectId, deviceId);
+          command = regenerateCommand.command;
+          value = regenerateCommand.value;
+        }
+
         let commands = `<c n="${command}" v="${value}" />`;
 
         if (command === 'setAB' && String(value) === '1') {
@@ -620,6 +632,56 @@ class Syrconnectapp extends utils.Adapter {
     }
   }
 
+  /**
+   * Returns the command that starts a regeneration immediately.
+   * - NeoSoft family (see dmSirDeviceKinds): dmSIR "true", the cloud does not take setSIR for them
+   * - Devices that report getSIR as true/false: setSIR "true", the device takes the format it reports
+   * - All others: setSIR 0
+   * The cloud keeps 0 as pending value (s) while the device rinses, and the device reports 1 again when it
+   * regenerates (getRG1-3); a regeneration cannot be started again during both phases.
+   *
+   * @param projectId Project ID
+   * @param deviceId Device ID
+   */
+  async buildRegenerateCommand(projectId, deviceId) {
+    const device = this.deviceArray.find((d) => d.id === deviceId);
+    const dk = device ? device.dk : 0;
+    // Device kinds (dk) of the NeoSoft family (NeoSoft 2500/5000 and Lock, Sanibel Softwater, concept, Optima,
+    // DITECH, TAKE, Conel Clear Pro Soft); the cloud takes dmSIR for them instead of setSIR
+    const dmSirDeviceKinds = [1200, 1206, 1207, 1208, 1209, 1210, 1211, 1212, 1213, 1214, 1215, 1216, 1217, 1218, 1219, 1220, 1221, 1222];
+    if (dmSirDeviceKinds.includes(dk)) {
+      return { command: 'dmSIR', value: 'true' };
+    }
+    const sirState = await this.getStatusState(projectId, deviceId, 'getSIR');
+    if (sirState && String(sirState.val).trim().toLowerCase() === 'false') {
+      return { command: 'setSIR', value: 'true' };
+    }
+    return { command: 'setSIR', value: 0 };
+  }
+
+  /**
+   * Returns the state of a status value of a device.
+   * The values are in <c n="<key>" v="..."> below <dvs><d> of the status answer. json2iob stores a value without
+   * further attributes as status.dvs.d.c.<key>, and a value with further attributes (e.g. the timestamp dt that
+   * getALA and getALM always have) as the channel status.dvs.d.<key> with the state v. A value can change between
+   * both when an attribute comes or goes, so both are read and the newer one is returned.
+   * The alarm used to be read from status.col.dcl.<key>, which does not exist: opening the valve never
+   * acknowledged an active alarm.
+   *
+   * @param projectId Project ID
+   * @param deviceId Device ID
+   * @param key Status key, e.g. getSIR
+   */
+  async getStatusState(projectId, deviceId, key) {
+    const basePath = `${this.namespace}.${projectId}.${deviceId}.status.dvs.d`;
+    const plainState = await this.getStateAsync(`${basePath}.c.${key}`);
+    const attributeState = await this.getStateAsync(`${basePath}.${key}.v`);
+    if (plainState && attributeState) {
+      return plainState.ts >= attributeState.ts ? plainState : attributeState;
+    }
+    return plainState || attributeState;
+  }
+
   async buildAlarmClearCommand(projectId, deviceId) {
     const device = this.deviceArray.find((d) => d.id === deviceId);
     const dk = device ? device.dk : 0;
@@ -627,8 +689,7 @@ class Syrconnectapp extends utils.Adapter {
     const useAlmField = dk === 40 || dk === 80;
     const fieldName = useAlmField ? 'ALM' : 'ALA';
 
-    const basePath = `${this.namespace}.${projectId}.${deviceId}.status.col.dcl`;
-    const alarmState = await this.getStateAsync(`${basePath}.get${fieldName}`);
+    const alarmState = await this.getStatusState(projectId, deviceId, `get${fieldName}`);
     if (!alarmState || !alarmState.val) {
       return null;
     }
