@@ -303,6 +303,10 @@ class Syrconnectapp extends utils.Adapter {
               this.log.error(JSON.stringify(jsonParsed.sc.msg));
               return;
             }
+            if (this.isBrokenResponse(jsonParsed.sc)) {
+              this.log.debug('Ignoring broken status response of device ' + device.id);
+              return;
+            }
             delete jsonParsed.cs;
             delete jsonParsed.sc.cs;
             this.replaceAttributesTagWithChildren(jsonParsed.sc);
@@ -399,6 +403,33 @@ class Syrconnectapp extends utils.Adapter {
       }
     }
   }
+  /**
+   * Returns true if a status response is broken and must be ignored, so that the states keep their values.
+   * The cloud sometimes answers for an online device (dst 2) with getSRN, getALA, getNOT and getWRN only, seen
+   * often on the Trio DFR/LS. Stored, these answers made the states flap. A device the cloud reports offline
+   * (dst 0 = never online, 1 = offline) has no more data than that; its answer is genuine and passed on. An online
+   * device in the same answer is still checked.
+   * This is a heuristic: no list of keys makes an answer complete, and the check is extended when the cloud sends
+   * other broken answers.
+   *
+   * @param sc The sc element of the parsed response, before replaceAttributesTagWithChildren()
+   */
+  isBrokenResponse(sc) {
+    const brokenNames = ['getSRN', 'getALA', 'getNOT', 'getWRN'];
+    const devices = sc.dvs && sc.dvs.d ? [].concat(sc.dvs.d) : [];
+    const onlineDevices = devices.filter((d) => {
+      const dst = d._attributes && d._attributes.dst;
+      return dst !== 0 && dst !== 1;
+    });
+    if (onlineDevices.length === 0) {
+      return false;
+    }
+    return onlineDevices.every((d) => {
+      const names = [].concat(d.c || []).map((c) => c._attributes && c._attributes.n);
+      return names.length > 0 && names.every((name) => brokenNames.includes(name));
+    });
+  }
+
   getStatisticsConfig(device) {
     const dk = device.dk || 0;
     this.log.debug(`Device ${device.id} has dk=${dk}`);
@@ -598,6 +629,10 @@ class Syrconnectapp extends utils.Adapter {
             const jsonParsed = JSON.parse(convertedJson);
             if (jsonParsed.sc.msg) {
               this.log.error(JSON.stringify(jsonParsed.sc.msg));
+              return;
+            }
+            if (this.isBrokenResponse(jsonParsed.sc)) {
+              this.log.debug('Ignoring broken status response of device ' + deviceId);
               return;
             }
             delete jsonParsed.cs;
