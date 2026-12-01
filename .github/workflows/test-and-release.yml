@@ -44,7 +44,9 @@ jobs:
     strategy:
       matrix:
         node-version: [22.x, 24.x, 26.x]
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # No macOS: the hosted macOS runners often get no machine ("The job was not acquired by Runner of type
+        # hosted even after multiple attempts"), and the adapter has no macOS-specific code
+        os: [ubuntu-latest, windows-latest]
 
     steps:
       - uses: ioBroker/testing-action-adapter@v1
