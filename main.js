@@ -9,7 +9,7 @@
 const utils = require('@iobroker/adapter-core');
 const axios = require('axios').default;
 const Json2iob = require('json2iob');
-const crypto = require('crypto');
+const crypto = require('node:crypto');
 const Checksum = require('./lib/checksum');
 const description = require('./lib/description');
 const units = require('./lib/units');
@@ -68,7 +68,9 @@ class Syrconnectapp extends utils.Adapter {
     await this.updateDevices();
     await this.getStatistics();
 
-    this.updateInterval = setInterval(async () => {
+    // this.setInterval() of the adapter instead of the global setInterval(): the adapter clears these intervals
+    // itself when it stops (repository checker E5004)
+    this.updateInterval = this.setInterval(async () => {
       await this.updateDevices();
     }, this.config.interval * 60 * 1000);
 
@@ -77,7 +79,7 @@ class Syrconnectapp extends utils.Adapter {
       await this.getStatistics();
     }, 1000 * 60 * 60 * 6);
     //every 1 week
-    this.refreshTokenInterval = setInterval(async () => {
+    this.refreshTokenInterval = this.setInterval(async () => {
       await this.getProjects();
     }, 1000 * 60 * 60 * 24 * 7);
   }
@@ -520,8 +522,8 @@ class Syrconnectapp extends utils.Adapter {
   async onUnload(callback) {
     try {
       this.setState('info.connection', false, true);
-      this.updateInterval && clearInterval(this.updateInterval);
-      this.refreshTokenInterval && clearInterval(this.refreshTokenInterval);
+      this.updateInterval && this.clearInterval(this.updateInterval);
+      this.refreshTokenInterval && this.clearInterval(this.refreshTokenInterval);
       callback();
     } catch (e) {
       this.log.error(e);
