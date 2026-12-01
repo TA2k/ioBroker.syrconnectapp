@@ -882,6 +882,11 @@ class Syrconnectapp extends utils.Adapter {
         if (id.split('.')[4] !== 'remote') {
           const length = id.split('.').length;
           command = id.split('.')[length - 1];
+          // json2iob stores a value with further attributes (e.g. the timestamp dt of getALA, or getUL on the
+          // Safe-T+) as the channel <key> with the states n, v and dt. Writing <key>.v must send set<key>, not "v".
+          if (command === 'v') {
+            command = id.split('.')[length - 2];
+          }
         }
 
         if (command === 'Refresh') {
@@ -922,7 +927,16 @@ class Syrconnectapp extends utils.Adapter {
 
         let commands = `<c n="${command}" v="${value}" />`;
 
-        if (command === 'setAB' && String(value) === '1') {
+        // The valve takes the format the device reports in getAB: newer devices (SafeTech+, Trio, MultiController)
+        // report true/false (true = closed), older ones 1/2 (1 = open, 2 = closed). The generic conversion above would
+        // send true/false as 1/0.
+        if (command === 'setAB' && typeof state.val === 'boolean') {
+          value = state.val ? 'true' : 'false';
+          commands = `<c n="${command}" v="${value}" />`;
+        }
+        // Opening the valve with an active alarm needs the alarm acknowledged first, in the same request. Opening is
+        // false on newer devices and 1 on older ones; closing must not acknowledge an alarm.
+        if (command === 'setAB' && (value === 'false' || String(value) === '1')) {
           const alarmClearCmd = await this.buildAlarmClearCommand(projectId, deviceId);
           if (alarmClearCmd) {
             commands = alarmClearCmd + commands;
