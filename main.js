@@ -139,8 +139,7 @@ class Syrconnectapp extends utils.Adapter {
       await this.updateDevices();
     }, this.config.interval * 60 * 1000);
 
-    this.log.info;
-    ('Statistics fetched every 6 hour');
+    this.log.info('Statistics fetched every 6 hours');
     this.statisticInterval = this.setInterval(async () => {
       await this.getStatistics();
     }, 1000 * 60 * 60 * 6);
@@ -678,6 +677,7 @@ class Syrconnectapp extends utils.Adapter {
     try {
       this.setState('info.connection', false, true);
       this.updateInterval && clearInterval(this.updateInterval);
+      this.refreshTokenInterval && clearInterval(this.refreshTokenInterval);
       callback();
     } catch (e) {
       this.log.error(e);
