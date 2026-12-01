@@ -29,6 +29,10 @@ class Syrconnectapp extends utils.Adapter {
     this.on('stateChange', this.onStateChange.bind(this));
     this.on('unload', this.onUnload.bind(this));
     this.deviceArray = [];
+    // The User-Agent names the adapter and its version instead of imitating the iOS app (SYR/400 CFNetwork/...
+    // Darwin/...), so that SYR can tell the requests of the adapter apart from app traffic. The client values in the
+    // XML of the requests (<nfo>, <si>) stay as the app sends them.
+    this.userAgent = `ioBroker.syrconnectapp/${require('./package.json').version}`;
     this.json2iob = new Json2iob(this);
     this.requestClient = axios.create({});
     this.checksum = new Checksum('L8KZG4F5DSM6ANBV3CXY7W2ER1T9H0UP', 'KHGK5X29LVNZU56T');
@@ -167,7 +171,7 @@ class Syrconnectapp extends utils.Adapter {
         'Content-Type': 'text/xml',
         Connection: 'keep-alive',
         Accept: '*/*',
-        'User-Agent': 'SYR/400 CFNetwork/1335.0.3.4 Darwin/21.6.0',
+        'User-Agent': this.userAgent,
         'Accept-Language': 'de-DE,de;q=0.9',
       },
       data: `<?xml version="1.0" encoding="utf-8"?><sc><api version="1.0">${payload}</api></sc>`,
@@ -244,7 +248,7 @@ class Syrconnectapp extends utils.Adapter {
         'Content-Type': 'application/x-www-form-urlencoded',
         Connection: 'keep-alive',
         Accept: '*/*',
-        'User-Agent': 'SYR/400 CFNetwork/1335.0.3.4 Darwin/21.6.0',
+        'User-Agent': this.userAgent,
         'Accept-Language': 'de-DE,de;q=0.9',
       },
       data: {
@@ -573,7 +577,7 @@ class Syrconnectapp extends utils.Adapter {
         'Content-Type': 'application/x-www-form-urlencoded',
         Connection: 'keep-alive',
         Accept: '*/*',
-        'User-Agent': 'SYR/400 CFNetwork/1335.0.3.4 Darwin/21.6.0',
+        'User-Agent': this.userAgent,
         'Accept-Language': 'de-DE,de;q=0.9',
       },
       data: {
