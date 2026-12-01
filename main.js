@@ -31,8 +31,6 @@ class Syrconnectapp extends utils.Adapter {
     this.deviceArray = [];
     this.json2iob = new Json2iob(this);
     this.requestClient = axios.create({});
-    this.key = Buffer.from('d805a5c409dc354b6ccf03a2c29a5825851cf31979abf526ede72570c52cf954', 'hex');
-    this.iv = Buffer.from('408a42beb8a1cefad990098584ed51a5', 'hex');
     this.checksum = new Checksum('L8KZG4F5DSM6ANBV3CXY7W2ER1T9H0UP', 'KHGK5X29LVNZU56T');
   }
 
@@ -51,13 +49,78 @@ class Syrconnectapp extends utils.Adapter {
       return;
     }
 
-    // Backend selection: SYR Connect and Conel CLEAR PRO share the same API (svcPath, crypto),
-    // but differ in host and app name (see the respective app config).
+    // Backend selection. All apps of this cloud platform (packages de.consoft.*) use the same API, the same
+    // request checksum and the same requests. They differ in:
+    // - host: the server of the app
+    // - appName: the app name in the login request (<nfo v="...">)
+    // - pkg: the package name, part of the client string of every other request (<si v="App-...-<pkg>">)
+    // - cryptKey, cryptVector: AES-256 key and IV of the encrypted login response. RWC MultiSafe and
+    //   POLYGONVATRO have their own, all other apps use the SYR key; a login response decrypted with the
+    //   wrong key is unreadable. The apps keep both values encrypted in their config. They are kept here
+    //   exactly as in the app config, so that new or changed values can be copied unchanged;
+    //   decryptCryptValue() decrypts them at startup.
+    // An unknown backend falls back to SYR Connect.
     const backends = {
-      syr: { host: 'syrconnect.de', appName: 'SYR Connect', pkg: 'de.consoft.syr.connect' },
-      conel: { host: 'api.conelclearpro.de', appName: 'CLEAR PRO', pkg: 'de.consoft.gc.conel.connect' },
+      syr: {
+        host: 'syrconnect.de',
+        appName: 'SYR Connect',
+        pkg: 'de.consoft.syr.connect',
+        cryptKey: 'TQh4nNlMG04Po2HyOgiL1064MK5mMOvkrMucUCBALIZKA4sIcgJ+pjj2Y1g3n+45',
+        cryptVector: 'bPOhrL7NhCZwb1E4CFEpzq1Ds6iTUpMF5XRpHwqDJNo=',
+      },
+      conel: {
+        host: 'api.conelclearpro.de',
+        appName: 'CLEAR PRO',
+        pkg: 'de.consoft.gc.conel.connect',
+        cryptKey: 'TQh4nNlMG04Po2HyOgiL1064MK5mMOvkrMucUCBALIZKA4sIcgJ+pjj2Y1g3n+45',
+        cryptVector: 'bPOhrL7NhCZwb1E4CFEpzq1Ds6iTUpMF5XRpHwqDJNo=',
+      },
+      comfort: {
+        host: 'syrconnect.de',
+        appName: 'comfort CONNECT',
+        pkg: 'de.consoft.gsh.comfort.connect',
+        cryptKey: 'TQh4nNlMG04Po2HyOgiL1064MK5mMOvkrMucUCBALIZKA4sIcgJ+pjj2Y1g3n+45',
+        cryptVector: 'bPOhrL7NhCZwb1E4CFEpzq1Ds6iTUpMF5XRpHwqDJNo=',
+      },
+      concept: {
+        host: 'syrconnect.de',
+        appName: 'concept CONNECT',
+        pkg: 'de.consoft.isg.concept.connect',
+        cryptKey: 'TQh4nNlMG04Po2HyOgiL1064MK5mMOvkrMucUCBALIZKA4sIcgJ+pjj2Y1g3n+45',
+        cryptVector: 'bPOhrL7NhCZwb1E4CFEpzq1Ds6iTUpMF5XRpHwqDJNo=',
+      },
+      ditech: {
+        host: 'syrconnect.de',
+        appName: 'DITECH Geräte',
+        pkg: 'de.consoft.sanitaerunion.ditech.connect',
+        cryptKey: 'TQh4nNlMG04Po2HyOgiL1064MK5mMOvkrMucUCBALIZKA4sIcgJ+pjj2Y1g3n+45',
+        cryptVector: 'bPOhrL7NhCZwb1E4CFEpzq1Ds6iTUpMF5XRpHwqDJNo=',
+      },
+      optima: {
+        host: 'syrconnect.de',
+        appName: 'optima CONNECT',
+        pkg: 'de.consoft.isg.optima.connect',
+        cryptKey: 'TQh4nNlMG04Po2HyOgiL1064MK5mMOvkrMucUCBALIZKA4sIcgJ+pjj2Y1g3n+45',
+        cryptVector: 'bPOhrL7NhCZwb1E4CFEpzq1Ds6iTUpMF5XRpHwqDJNo=',
+      },
+      rwc: {
+        host: 'rwcmultisafe.com',
+        appName: 'RwcMultisafe',
+        pkg: 'de.consoft.rwc.connect',
+        cryptKey: '/Kw4BYbtziKm86EgdCvydMB1wc0ewZ8Da2ySHuUatZDWtWlLllF5ICV6/rS03/ii',
+        cryptVector: 'fSsr1qI0JFuCXbxLHdBT/R0AbFDQNvKGimWmrmGNVvU=',
+      },
+      polygonvatro: {
+        host: 'polygonvatro-connect.de',
+        appName: 'POLYGONVATRO Connect',
+        pkg: 'de.consoft.polygonvatro.connect',
+        cryptKey: 'yNKCPje+GkPWJ/wvQC71JcH6ee2Q1hhSORbi1Der+uV/oFXOr0U6qZzB9ysysFBq',
+        cryptVector: 'CqBWdQ1PJSqhhWV4sGAFkJxuuBvtjdav+/ScxgBnYH0=',
+      },
     };
     this.backend = backends[this.config.backend] || backends.syr;
+    this.key = this.decryptCryptValue(this.backend.cryptKey);
+    this.iv = this.decryptCryptValue(this.backend.cryptVector);
     this.log.info(`Using backend ${this.backend.host}`);
 
     this.updateInterval = null;
@@ -505,6 +568,22 @@ class Syrconnectapp extends utils.Adapter {
   encryptPayload(payload) {
     const cypher = crypto.createCipheriv('aes-256-cbc', this.key, this.iv);
     return cypher.update(payload, 'utf8', 'base64');
+  }
+  /**
+   * Returns the raw bytes of an encrypted cryptKey or cryptVector of the app config.
+   * The apps do not ship the key and IV of the login response in clear text: their config holds the base64 text
+   * of the AES-256-CBC encrypted (PKCS7 padding) base64 text of the raw bytes. The secure key and vector they are
+   * encrypted with are the same in all apps. Decrypting them here, instead of keeping the decrypted bytes, lets
+   * new values be copied from an app config unchanged.
+   *
+   * @param value Encrypted value of the app config
+   */
+  decryptCryptValue(value) {
+    const secureKey = Buffer.from('v6XrGwdRGjcUNlM5BPYEPDEWExpNB4jWdmlMjtGljZ4=', 'base64');
+    const secureVector = Buffer.from('4zfS5TBSqLpnRlKwOZt/CQ==', 'base64');
+    const decipher = crypto.createDecipheriv('aes-256-cbc', secureKey, secureVector);
+    const text = decipher.update(value, 'base64', 'utf8') + decipher.final('utf8');
+    return Buffer.from(text, 'base64');
   }
   decryptPayload(payload) {
     const encryptedBuffer = Buffer.from(payload, 'base64');
