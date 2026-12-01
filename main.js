@@ -34,6 +34,11 @@ class Syrconnectapp extends utils.Adapter {
     // XML of the requests (<nfo>, <si>) stay as the app sends them.
     this.userAgent = `ioBroker.syrconnectapp/${require('./package.json').version}`;
     this.json2iob = new Json2iob(this);
+    // AES key and IV of the login response; onReady() sets them from the selected backend
+    /** @type {Buffer} */
+    this.key = Buffer.alloc(0);
+    /** @type {Buffer} */
+    this.iv = Buffer.alloc(0);
     this.requestClient = axios.create({});
     this.checksum = new Checksum('L8KZG4F5DSM6ANBV3CXY7W2ER1T9H0UP', 'KHGK5X29LVNZU56T');
   }
@@ -157,10 +162,9 @@ class Syrconnectapp extends utils.Adapter {
   async getProjects() {
     //create timestamp format YYYY-MM-DD HH:MM:SS
     const timestamp = new Date().toISOString().replace(/T/, ' ').replace(/\..+/, '');
-    // tzo is the UTC offset of the client, which the app sends with the login. It was always 01:00:00, which is
-    // wrong in summer in Germany (CEST, 02:00:00) and outside of Central Europe. Now it is the current offset of the
-    // local time zone including daylight saving time, in the format of the cloud: HH:MM:SS, no sign when positive,
-    // "-" when negative (e.g. 02:00:00, -05:00:00, 05:30:00).
+    // tzo is the UTC offset of the client, which the app sends with the login: the current offset of the local time
+    // zone including daylight saving time (e.g. 01:00:00 in winter and 02:00:00 in summer in Germany), in the format
+    // of the cloud: HH:MM:SS, no sign when positive, "-" when negative (e.g. -05:00:00, 05:30:00).
     const offset = -new Date().getTimezoneOffset();
     const pad = (n) => String(n).padStart(2, '0');
     const tzo = `${offset < 0 ? '-' : ''}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}:00`;
@@ -467,7 +471,7 @@ class Syrconnectapp extends utils.Adapter {
   /**
    * Returns true if a status response is broken and must be ignored, so that the states keep their values.
    * The cloud sometimes answers for an online device (dst 2) with getSRN, getALA, getNOT and getWRN only, seen
-   * often on the Trio DFR/LS. Stored, these answers made the states flap. A device the cloud reports offline
+   * often on the Trio DFR/LS. Stored, these answers would make the states flap. A device the cloud reports offline
    * (dst 0 = never online, 1 = offline) has no more data than that; its answer is genuine and passed on. An online
    * device in the same answer is still checked.
    * This is a heuristic: no list of keys makes an answer complete, and the check is extended when the cloud sends
@@ -486,7 +490,7 @@ class Syrconnectapp extends utils.Adapter {
       return false;
     }
     return onlineDevices.every((d) => {
-      const names = [].concat(d.c || []).map((c) => c._attributes && c._attributes.n);
+      const names = /** @type {any[]} */ ([]).concat(d.c || []).map((c) => c._attributes && c._attributes.n);
       return names.length > 0 && names.every((name) => brokenNames.includes(name));
     });
   }
@@ -679,10 +683,6 @@ class Syrconnectapp extends utils.Adapter {
   escapeXml(value) {
     return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
   }
-  encryptPayload(payload) {
-    const cypher = crypto.createCipheriv('aes-256-cbc', this.key, this.iv);
-    return cypher.update(payload, 'utf8', 'base64');
-  }
   /**
    * Returns the raw bytes of an encrypted cryptKey or cryptVector of the app config.
    * The apps do not ship the key and IV of the login response in clear text: their config holds the base64 text
@@ -800,12 +800,12 @@ class Syrconnectapp extends utils.Adapter {
     const localTimeDeviceKinds = [80];
     const localTime = !!device && localTimeDeviceKinds.includes(device.dk);
     const whuUnitTable = this.getWhuUnitTable(deviceId);
-    const values = [].concat(status.dvs.d).flatMap((d) => [].concat(d.c || []));
+    const values = /** @type {any[]} */ ([]).concat(status.dvs.d).flatMap((d) => /** @type {any[]} */ ([]).concat(d.c || []));
     // A value can have a pending value s: the cloud has set it (e.g. a command), but the device has not applied it
     // yet. A battery-powered SafeFloor applies a setting only when it connects, up to 12 hours later, and the valve
     // (getAB) needs 60-120 seconds to move. The app shows s; once the device has applied it, s disappears and v holds
-    // the new value. Without this, the state kept the old value, and
-    // json2iob stored the element as a channel <key> with v and s, which kept stale values after s had disappeared.
+    // the new value. Removing s also keeps the value a plain state: with s, json2iob would store the element as a
+    // channel <key> with v and s, which would keep stale values after s has disappeared.
     // Done first for all values, so that a pending getWHU also decides the unit of the hardness, and a pending value
     // is converted like the others.
     for (const value of values) {
@@ -900,7 +900,8 @@ class Syrconnectapp extends utils.Adapter {
         // unchanged.
         if (command === 'getWHU') {
           const whuUnitTable = this.getWhuUnitTable(deviceId);
-          const code = whuUnitTable && Object.keys(whuUnitTable.units).find((key) => whuUnitTable.units[key] === state.val);
+          const writtenUnit = state.val;
+          const code = whuUnitTable && Object.keys(whuUnitTable.units).find((key) => whuUnitTable.units[key] === writtenUnit);
           if (code !== undefined) {
             state = { ...state, val: Number(code) };
           }
@@ -1019,8 +1020,6 @@ class Syrconnectapp extends utils.Adapter {
    * further attributes as status.dvs.d.c.<key>, and a value with further attributes (e.g. the timestamp dt that
    * getALA and getALM always have) as the channel status.dvs.d.<key> with the state v. A value can change between
    * both when an attribute comes or goes, so both are read and the newer one is returned.
-   * The alarm used to be read from status.col.dcl.<key>, which does not exist: opening the valve never
-   * acknowledged an active alarm.
    *
    * @param projectId Project ID
    * @param deviceId Device ID

@@ -33,6 +33,7 @@
     "@eslint/eslintrc": "^3.3.5",
     "@eslint/js": "^10.0.1",
     "@iobroker/testing": "^6.3.4",
+    "@tsconfig/node22": "^22.0.7",
     "@types/node": "^22.20.7",
     "eslint": "^10.4.0",
     "globals": "^17.6.0",
