@@ -94,6 +94,8 @@ to set the profile to absence or present
 
 - (TA2k) initial release
 
+Older changes: [CHANGELOG_OLD.md](CHANGELOG_OLD.md)
+
 ## License
 
 MIT License

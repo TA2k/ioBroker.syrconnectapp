@@ -2,9 +2,11 @@ version: 2
 updates:
   - package-ecosystem: npm
     directory: "/"
+    # Monthly at a random day and time instead of "monthly", which starts all repositories at the same time
+    # (repository checker S8906)
     schedule:
-      interval: monthly
-      time: "04:00"
+      interval: cron
+      cronjob: "23 4 19 * *"
       timezone: Europe/Berlin
     open-pull-requests-limit: 15
     versioning-strategy: increase
@@ -16,11 +18,16 @@ updates:
       # The types must match the lowest supported Node.js version (engines.node)
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # @iobroker/eslint-config supports ESLint 9 only (eslint-plugin-import, @eslint/js 9)
+      - dependency-name: "eslint"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@eslint/js"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
-      interval: monthly
-      time: "04:00"
+      interval: cron
+      cronjob: "41 4 19 * *"
       timezone: Europe/Berlin
     open-pull-requests-limit: 15

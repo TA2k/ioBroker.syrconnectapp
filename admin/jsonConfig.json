@@ -1,6 +1,6 @@
 {
   "type": "panel",
-  "i18n": false,
+  "i18n": true,
   "items": {
     "backend": {
       "type": "select",
@@ -13,162 +13,42 @@
       "options": [
         {
           "value": "syr",
-          "label": {
-            "en": "SYR Connect (syrconnect.de)",
-            "de": "SYR Connect (syrconnect.de)",
-            "ru": "SYR Connect (syrconnect.de)",
-            "pt": "SYR Connect (syrconnect.de)",
-            "nl": "SYR Connect (syrconnect.de)",
-            "fr": "SYR Connect (syrconnect.de)",
-            "it": "SYR Connect (syrconnect.de)",
-            "es": "SYR Connect (syrconnect.de)",
-            "pl": "SYR Connect (syrconnect.de)",
-            "uk": "SYR Connect (syrconnect.de)",
-            "zh-cn": "SYR Connect (syrconnect.de)"
-          }
+          "label": "SYR Connect (syrconnect.de)"
         },
         {
           "value": "conel",
-          "label": {
-            "en": "Conel CLEAR PRO (api.conelclearpro.de)",
-            "de": "Conel CLEAR PRO (api.conelclearpro.de)",
-            "ru": "Conel CLEAR PRO (api.conelclearpro.de)",
-            "pt": "Conel CLEAR PRO (api.conelclearpro.de)",
-            "nl": "Conel CLEAR PRO (api.conelclearpro.de)",
-            "fr": "Conel CLEAR PRO (api.conelclearpro.de)",
-            "it": "Conel CLEAR PRO (api.conelclearpro.de)",
-            "es": "Conel CLEAR PRO (api.conelclearpro.de)",
-            "pl": "Conel CLEAR PRO (api.conelclearpro.de)",
-            "uk": "Conel CLEAR PRO (api.conelclearpro.de)",
-            "zh-cn": "Conel CLEAR PRO (api.conelclearpro.de)"
-          }
+          "label": "Conel CLEAR PRO (api.conelclearpro.de)"
         },
         {
           "value": "comfort",
-          "label": {
-            "en": "Sanibel comfort CONNECT (syrconnect.de)",
-            "de": "Sanibel comfort CONNECT (syrconnect.de)",
-            "ru": "Sanibel comfort CONNECT (syrconnect.de)",
-            "pt": "Sanibel comfort CONNECT (syrconnect.de)",
-            "nl": "Sanibel comfort CONNECT (syrconnect.de)",
-            "fr": "Sanibel comfort CONNECT (syrconnect.de)",
-            "it": "Sanibel comfort CONNECT (syrconnect.de)",
-            "es": "Sanibel comfort CONNECT (syrconnect.de)",
-            "pl": "Sanibel comfort CONNECT (syrconnect.de)",
-            "uk": "Sanibel comfort CONNECT (syrconnect.de)",
-            "zh-cn": "Sanibel comfort CONNECT (syrconnect.de)"
-          }
+          "label": "Sanibel comfort CONNECT (syrconnect.de)"
         },
         {
           "value": "concept",
-          "label": {
-            "en": "concept CONNECT (syrconnect.de)",
-            "de": "concept CONNECT (syrconnect.de)",
-            "ru": "concept CONNECT (syrconnect.de)",
-            "pt": "concept CONNECT (syrconnect.de)",
-            "nl": "concept CONNECT (syrconnect.de)",
-            "fr": "concept CONNECT (syrconnect.de)",
-            "it": "concept CONNECT (syrconnect.de)",
-            "es": "concept CONNECT (syrconnect.de)",
-            "pl": "concept CONNECT (syrconnect.de)",
-            "uk": "concept CONNECT (syrconnect.de)",
-            "zh-cn": "concept CONNECT (syrconnect.de)"
-          }
+          "label": "concept CONNECT (syrconnect.de)"
         },
         {
           "value": "ditech",
-          "label": {
-            "en": "DITECH Haustechnik (syrconnect.de)",
-            "de": "DITECH Haustechnik (syrconnect.de)",
-            "ru": "DITECH Haustechnik (syrconnect.de)",
-            "pt": "DITECH Haustechnik (syrconnect.de)",
-            "nl": "DITECH Haustechnik (syrconnect.de)",
-            "fr": "DITECH Haustechnik (syrconnect.de)",
-            "it": "DITECH Haustechnik (syrconnect.de)",
-            "es": "DITECH Haustechnik (syrconnect.de)",
-            "pl": "DITECH Haustechnik (syrconnect.de)",
-            "uk": "DITECH Haustechnik (syrconnect.de)",
-            "zh-cn": "DITECH Haustechnik (syrconnect.de)"
-          }
+          "label": "DITECH Haustechnik (syrconnect.de)"
         },
         {
           "value": "optima",
-          "label": {
-            "en": "Optima CONNECT (syrconnect.de)",
-            "de": "Optima CONNECT (syrconnect.de)",
-            "ru": "Optima CONNECT (syrconnect.de)",
-            "pt": "Optima CONNECT (syrconnect.de)",
-            "nl": "Optima CONNECT (syrconnect.de)",
-            "fr": "Optima CONNECT (syrconnect.de)",
-            "it": "Optima CONNECT (syrconnect.de)",
-            "es": "Optima CONNECT (syrconnect.de)",
-            "pl": "Optima CONNECT (syrconnect.de)",
-            "uk": "Optima CONNECT (syrconnect.de)",
-            "zh-cn": "Optima CONNECT (syrconnect.de)"
-          }
+          "label": "Optima CONNECT (syrconnect.de)"
         },
         {
           "value": "rwc",
-          "label": {
-            "en": "RWC MultiSafe (rwcmultisafe.com)",
-            "de": "RWC MultiSafe (rwcmultisafe.com)",
-            "ru": "RWC MultiSafe (rwcmultisafe.com)",
-            "pt": "RWC MultiSafe (rwcmultisafe.com)",
-            "nl": "RWC MultiSafe (rwcmultisafe.com)",
-            "fr": "RWC MultiSafe (rwcmultisafe.com)",
-            "it": "RWC MultiSafe (rwcmultisafe.com)",
-            "es": "RWC MultiSafe (rwcmultisafe.com)",
-            "pl": "RWC MultiSafe (rwcmultisafe.com)",
-            "uk": "RWC MultiSafe (rwcmultisafe.com)",
-            "zh-cn": "RWC MultiSafe (rwcmultisafe.com)"
-          }
+          "label": "RWC MultiSafe (rwcmultisafe.com)"
         },
         {
           "value": "polygonvatro",
-          "label": {
-            "en": "POLYGONVATRO Connect (polygonvatro-connect.de)",
-            "de": "POLYGONVATRO Connect (polygonvatro-connect.de)",
-            "ru": "POLYGONVATRO Connect (polygonvatro-connect.de)",
-            "pt": "POLYGONVATRO Connect (polygonvatro-connect.de)",
-            "nl": "POLYGONVATRO Connect (polygonvatro-connect.de)",
-            "fr": "POLYGONVATRO Connect (polygonvatro-connect.de)",
-            "it": "POLYGONVATRO Connect (polygonvatro-connect.de)",
-            "es": "POLYGONVATRO Connect (polygonvatro-connect.de)",
-            "pl": "POLYGONVATRO Connect (polygonvatro-connect.de)",
-            "uk": "POLYGONVATRO Connect (polygonvatro-connect.de)",
-            "zh-cn": "POLYGONVATRO Connect (polygonvatro-connect.de)"
-          }
+          "label": "POLYGONVATRO Connect (polygonvatro-connect.de)"
         }
       ],
-      "label": {
-        "en": "Backend / App",
-        "de": "Backend / App",
-        "ru": "Бэкенд / приложение",
-        "pt": "Back-end / aplicativo",
-        "nl": "Backend / app",
-        "fr": "Backend / application",
-        "it": "Backend / app",
-        "es": "Backend / aplicación",
-        "pl": "Backend / aplikacja",
-        "uk": "Бекенд / додаток",
-        "zh-cn": "后端 / 应用"
-      }
+      "label": "Backend / App"
     },
     "username": {
       "type": "text",
-      "label": {
-        "en": "App Username",
-        "de": "App-Benutzername",
-        "ru": "Имя пользователя приложения",
-        "pt": "Nome de usuário do aplicativo",
-        "nl": "App-gebruikersnaam",
-        "fr": "Nom d'utilisateur de l'application",
-        "it": "Nome utente dell'app",
-        "es": "Nombre de usuario de la aplicación",
-        "pl": "Nazwa użytkownika aplikacji",
-        "uk": "Ім'я користувача додатка",
-        "zh-cn": "应用用户名"
-      },
+      "label": "App Username",
       "newLine": true,
       "xs": 12,
       "sm": 12,
@@ -186,21 +66,8 @@
       "md": 6,
       "lg": 3,
       "xl": 3,
-      "label": {
-        "en": "App Password",
-        "de": "App-Passwort",
-        "ru": "Пароль приложения",
-        "pt": "Senha de app",
-        "nl": "App-wachtwoord",
-        "fr": "Mot de passe de l'application",
-        "it": "Password dell'app",
-        "es": "Contraseña de la aplicación",
-        "pl": "Hasło do aplikacji",
-        "uk": "Пароль додатка",
-        "zh-cn": "应用密码"
-      }
+      "label": "App Password"
     },
-
     "interval": {
       "type": "number",
       "newLine": true,
@@ -210,19 +77,7 @@
       "md": 6,
       "lg": 3,
       "xl": 3,
-      "label": {
-        "en": "Update interval (in minutes)",
-        "de": "Aktualisierungsintervall (in Minuten)",
-        "ru": "Интервал обновления (в минутах)",
-        "pt": "Intervalo de atualização (em minutos)",
-        "nl": "Update-interval (in minuten)",
-        "fr": "Intervalle de mise à jour (en minutes)",
-        "it": "Intervallo di aggiornamento (in minuti)",
-        "es": "Intervalo de actualización (en minutos)",
-        "pl": "Interwał aktualizacji (w minutach)",
-        "uk": "Інтервал оновлення (в хвилинах)",
-        "zh-cn": "更新间隔（分钟）"
-      }
+      "label": "Update interval (in minutes)"
     }
   }
 }

@@ -8,11 +8,13 @@ type _AdapterConfig = typeof native;
 
 // Augment the globally declared type ioBroker.AdapterConfig
 declare global {
-  namespace ioBroker {
-    interface AdapterConfig extends _AdapterConfig {
-      // Do not enter anything here!
+    namespace ioBroker {
+        // The empty interface is intended: it merges the settings of io-package.json into ioBroker.AdapterConfig
+        // eslint-disable-next-line @typescript-eslint/no-empty-object-type
+        interface AdapterConfig extends _AdapterConfig {
+            // Do not enter anything here!
+        }
     }
-  }
 }
 
 // this is required so the above AdapterConfig is found by TypeScript / type checking
