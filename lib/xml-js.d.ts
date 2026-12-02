@@ -3,9 +3,9 @@
 export {};
 
 declare module 'xml-js' {
-  namespace Options {
-    interface XML2JS {
-      nativeTypeAttributes?: boolean;
+    namespace Options {
+        interface XML2JS {
+            nativeTypeAttributes?: boolean;
+        }
     }
-  }
 }
