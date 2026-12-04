@@ -18,6 +18,10 @@ updates:
       # The types must match the lowest supported Node.js version (engines.node)
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # typescript-eslint (peer of @iobroker/eslint-config) does not support typescript 7,
+      # it breaks "npm ci" in every CI job. Remove this entry when typescript-eslint supports it.
+      - dependency-name: "typescript"
+        versions: [">= 7.0.0"]
 
   - package-ecosystem: github-actions
     directory: "/"
