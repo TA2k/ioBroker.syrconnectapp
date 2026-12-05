@@ -22,6 +22,14 @@ updates:
       # it breaks "npm ci" in every CI job. Remove this entry when typescript-eslint supports it.
       - dependency-name: "typescript"
         versions: [">= 7.0.0"]
+      # The tests load chai and its plugins with require(); their next major versions are ES modules only.
+      # Keep the versions that @iobroker/testing uses.
+      - dependency-name: "chai"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "chai-as-promised"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "sinon-chai"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: "/"

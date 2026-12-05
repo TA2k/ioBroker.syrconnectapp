@@ -1,1122 +1,791 @@
 'use strict';
 
-/*
- * Created with @iobroker/create-adapter v2.6.5
+/**
+ * ioBroker adapter for the water softeners, filters and leak protection devices of SYR and its brands.
+ *
+ * The devices are reached through the cloud of the SYR Connect app (and its rebranded apps) or directly over the
+ * local network. The protocol lives in lib/syrconnect, which does not depend on ioBroker.
+ *
+ * Behavior on errors:
+ * - A temporary error (timeout, maintenance page, broken answer) is logged; the states keep their values.
+ * - While the whole update fails, the interval doubles after every failed update, up to 15 minutes.
+ * - A failure that lasts longer than one hour is no longer temporary: info.connection becomes false, the unreach state
+ *   of the devices becomes true, and an error is logged once.
+ * - Wrong credentials stop the polling until the configuration is changed.
  */
 
-// The adapter-core module gives you access to the core ioBroker functions
-// you need to create an adapter
 const utils = require('@iobroker/adapter-core');
-const axios = require('axios');
-const Json2iob = require('json2iob');
-const crypto = require('node:crypto');
-const Checksum = require('./lib/checksum');
-const description = require('./lib/description');
-const units = require('./lib/units');
+const { buildDatapoints, profileOf, WriteRefused } = require('./lib/datapoints');
+const lib = require('./lib/syrconnect');
 
-const convert = require('xml-js');
+/** @typedef {import('./lib/datapoints').Datapoint} Datapoint */
+/** @typedef {import('./lib/syrconnect/models').SyrConnectStatus} SyrConnectStatus */
+/** @typedef {import('./lib/syrconnect/models').SyrConnectModelSignature} SyrConnectModelSignature */
 
-class Syrconnectapp extends utils.Adapter {
-    /**
-     * @param [options] Options of the adapter, passed on to utils.Adapter
-     */
-    constructor(options) {
-        super({
-            ...options,
-            name: 'syrconnectapp',
-        });
+const MINIMUM_INTERVAL_SECONDS = { cloud: 60, local: 10 };
+const BACKOFF_MAXIMUM_MS = 15 * 60 * 1000;
+const UNREACHABLE_TIMEOUT_MS = 60 * 60 * 1000;
+const REFRESH_AFTER_SWITCH_MS = 2000;
+const STATISTICS_INTERVAL_MS = 12 * 60 * 60 * 1000;
+/** Channel of the statistics of the cloud; only devices with statistics get it */
+const STATISTICS_CHANNEL = 'statistic';
+/** Settings of version 1: backend -> app (service) of the cloud */
+const VERSION_1_BACKENDS = /** @type {Record<string, string>} */ ({
+    comfort: 'de.consoft.gsh.comfort.connect',
+    concept: 'de.consoft.isg.concept.connect',
+    conel: 'de.consoft.gc.conel.connect',
+    ditech: 'de.consoft.sanitaerunion.ditech.connect',
+    optima: 'de.consoft.isg.optima.connect',
+    polygonvatro: 'de.consoft.polygonvatro.connect',
+    rwc: 'de.consoft.rwc.connect',
+    syr: 'de.consoft.syr.connect',
+});
+const CHANNELS = {
+    info: { en: 'Information', de: 'Informationen' },
+    status: { en: 'Status', de: 'Status' },
+    settings: { en: 'Settings', de: 'Einstellungen' },
+    remote: { en: 'Remote controls', de: 'Fernsteuerung' },
+};
+const REGIONS = /** @type {Record<string, string>} */ ({
+    de: 'de-DE',
+    en: 'en-US',
+    es: 'es-ES',
+    fr: 'fr-FR',
+    it: 'it-IT',
+    nl: 'nl-NL',
+    pl: 'pl-PL',
+    pt: 'pt-PT',
+    ru: 'ru-RU',
+    uk: 'uk-UA',
+    'zh-cn': 'zh-CN',
+});
+
+/**
+ * @typedef {object} DeviceState
+ * @property {string} id - Object id of the device
+ * @property {string} serialNumber - Serial number, the id of the device for the API
+ * @property {string} name - Name of the device
+ * @property {string | null} projectId - Project of the cloud
+ * @property {SyrConnectModelSignature} signature - Signature of the model
+ * @property {SyrConnectStatus} status - Last complete status
+ * @property {Map<string, Datapoint>} datapoints - States by id relative to the device
+ * @property {Set<string>} objects - Ids of the existing states relative to the device
+ * @property {number | null} failingSince - Time of the first failed update in a row, in ms
+ * @property {number} statisticsDueAt - Time of the next fetch of the statistics, in ms
+ */
+
+class SyrConnectApp extends utils.Adapter {
+    /** @param {Partial<utils.AdapterOptions>} [options] - Options of the adapter */
+    constructor(options = {}) {
+        super({ ...options, name: 'syrconnectapp' });
+        /** @type {import('./lib/syrconnect/xmlApi').SyrConnectXmlApi | import('./lib/syrconnect/jsonApi').SyrConnectJsonApi | null} */
+        this.api = null;
+        /** @type {Map<string, DeviceState>} Devices by object id */
+        this.devices = new Map();
+        /** @type {Map<string, string>} JSON of the common part of each object written in this run */
+        this.objectCache = new Map();
+        /** Language of the labels of the states (system language) */
+        this.uiLanguage = 'en';
+        /** @type {Map<string, string | null> | undefined} Device ids of an earlier run -> project */
+        this.existingDevices = undefined;
+        /** @type {Map<string, Set<string>> | undefined} States of an earlier run by device */
+        this.existingStates = undefined;
+        /** @type {SyrConnectModelSignature | undefined} Configured model of the local API */
+        this.localSignature = undefined;
+        /** @type {string | undefined} Bundle identifier of the cloud service */
+        this.service = undefined;
+        this.intervalMs = 60_000;
+        this.currentIntervalMs = 60_000;
+        /** @type {ioBroker.Timeout | undefined} */
+        this.pollTimer = undefined;
+        this.polling = false;
+        this.stopped = false;
+        /** @type {number | null} Time of the first failed update in a row, in ms */
+        this.failingSince = null;
+        this.unreachableReported = false;
+        /** @type {string | null} Last logged error, so a repeated error is logged at debug level only */
+        this.lastError = null;
         this.on('ready', this.onReady.bind(this));
         this.on('stateChange', this.onStateChange.bind(this));
         this.on('unload', this.onUnload.bind(this));
-        this.deviceArray = [];
-        // The User-Agent names the adapter and its version instead of imitating the iOS app (SYR/400 CFNetwork/...
-        // Darwin/...), so that SYR can tell the requests of the adapter apart from app traffic. The client values in the
-        // XML of the requests (<nfo>, <si>) stay as the app sends them.
-        this.userAgent = `ioBroker.syrconnectapp/${require('./package.json').version}`;
-        this.json2iob = new Json2iob(this);
-        // AES key and IV of the login response; onReady() sets them from the selected backend
-        this.key = Buffer.alloc(0);
-        this.iv = Buffer.alloc(0);
-        this.requestClient = axios.create({});
-        this.checksum = new Checksum('L8KZG4F5DSM6ANBV3CXY7W2ER1T9H0UP', 'KHGK5X29LVNZU56T');
     }
 
     /**
-     * Is called when databases are connected and adapter received configuration.
+     * Convert the settings of version 1 (backend, interval in minutes); saving them restarts the adapter.
+     *
+     * @returns {Promise<boolean>} True if the settings were converted
      */
-    async onReady() {
-        // Reset the connection indicator during startup
-        this.setState('info.connection', false, true);
-        if (this.config.interval < 0.5) {
-            this.log.info('Set interval to minimum 0.5');
-            this.config.interval = 0.5;
+    async migrateVersion1Config() {
+        const id = `system.adapter.${this.namespace}`;
+        const instance = await this.getForeignObjectAsync(id);
+        const native = instance?.native;
+        if (!instance || !native || !('backend' in native)) {
+            return false;
         }
-        if (!this.config.username || !this.config.password) {
-            this.log.error('Please set username and password in the instance settings');
+        const minutes = Number(native.interval);
+        native.connectionType = 'cloud';
+        native.service = VERSION_1_BACKENDS[native.backend] ?? VERSION_1_BACKENDS.syr;
+        native.interval = Math.max(
+            Number.isFinite(minutes) && minutes > 0 ? minutes * 60 : 60,
+            MINIMUM_INTERVAL_SECONDS.cloud,
+        );
+        delete native.backend;
+        this.log.info(
+            `Settings of version 1 converted: app ${native.service}, update interval ${native.interval} seconds`,
+        );
+        await this.setForeignObjectAsync(id, instance);
+        return true;
+    }
+
+    /** Validate the configuration, create the client and start polling. */
+    async onReady() {
+        await this.setState('info.connection', false, true);
+        if (await this.migrateVersion1Config()) {
+            return;
+        }
+        const config = this.config;
+        const systemConfig = await this.getForeignObjectAsync('system.config');
+        this.uiLanguage = systemConfig?.common?.language || 'en';
+
+        const connectionType = config.connectionType === 'local' ? 'local' : 'cloud';
+        const minimum = MINIMUM_INTERVAL_SECONDS[connectionType];
+        const interval = Number(config.interval) || minimum;
+        if (interval < minimum) {
+            this.log.warn(`The update interval is raised to the minimum of ${minimum} seconds`);
+        }
+        this.intervalMs = Math.max(interval, minimum) * 1000;
+        this.currentIntervalMs = this.intervalMs;
+        const userAgent = `ioBroker.syrconnectapp/${this.version}`;
+        const log = {
+            debug: (/** @type {string} */ message) => this.log.debug(message),
+            info: (/** @type {string} */ message) => this.log.debug(message),
+        };
+
+        try {
+            if (connectionType === 'local') {
+                const signature = lib.MODEL_SIGNATURES.find(sig => sig.name === config.model && sig.basePath);
+                if (!config.host || !signature) {
+                    this.log.error('Host name and model of the device must be set in the configuration');
+                    return;
+                }
+                this.localSignature = signature;
+                this.api = new lib.SyrConnectJsonApi({
+                    host: config.host.trim(),
+                    basePath: /** @type {string} */ (signature.basePath),
+                    userAgent,
+                    log,
+                });
+            } else {
+                const service =
+                    lib.protocol.services[config.service] ?? lib.protocol.services['de.consoft.syr.connect'];
+                if (!config.username || !config.password) {
+                    this.log.error('Username and password of the app must be set in the configuration');
+                    return;
+                }
+                this.api = new lib.SyrConnectXmlApi({
+                    username: config.username.trim(),
+                    password: config.password,
+                    service,
+                    userAgent,
+                    language: REGIONS[this.uiLanguage] ?? 'en-US',
+                    log,
+                });
+                this.service = service.cf_bundle_identifier;
+            }
+        } catch (err) {
+            this.log.error(`Invalid configuration: ${err.message}`);
             return;
         }
 
-        // Backend selection. All apps of this cloud platform (packages de.consoft.*) use the same API, the same
-        // request checksum and the same requests. They differ in:
-        // - host: the server of the app
-        // - appName: the app name in the login request (<nfo v="...">)
-        // - pkg: the package name, part of the client string of every other request (<si v="App-...-<pkg>">)
-        // - cryptKey, cryptVector: AES-256 key and IV of the encrypted login response. RWC MultiSafe and
-        //   POLYGONVATRO have their own, all other apps use the SYR key; a login response decrypted with the
-        //   wrong key is unreadable. The apps keep both values encrypted in their config. They are kept here
-        //   exactly as in the app config, so that new or changed values can be copied unchanged;
-        //   decryptCryptValue() decrypts them at startup.
-        // An unknown backend falls back to SYR Connect.
-        const backends = {
-            syr: {
-                host: 'syrconnect.de',
-                appName: 'SYR Connect',
-                pkg: 'de.consoft.syr.connect',
-                cryptKey: 'TQh4nNlMG04Po2HyOgiL1064MK5mMOvkrMucUCBALIZKA4sIcgJ+pjj2Y1g3n+45',
-                cryptVector: 'bPOhrL7NhCZwb1E4CFEpzq1Ds6iTUpMF5XRpHwqDJNo=',
-            },
-            conel: {
-                host: 'api.conelclearpro.de',
-                appName: 'CLEAR PRO',
-                pkg: 'de.consoft.gc.conel.connect',
-                cryptKey: 'TQh4nNlMG04Po2HyOgiL1064MK5mMOvkrMucUCBALIZKA4sIcgJ+pjj2Y1g3n+45',
-                cryptVector: 'bPOhrL7NhCZwb1E4CFEpzq1Ds6iTUpMF5XRpHwqDJNo=',
-            },
-            comfort: {
-                host: 'syrconnect.de',
-                appName: 'comfort CONNECT',
-                pkg: 'de.consoft.gsh.comfort.connect',
-                cryptKey: 'TQh4nNlMG04Po2HyOgiL1064MK5mMOvkrMucUCBALIZKA4sIcgJ+pjj2Y1g3n+45',
-                cryptVector: 'bPOhrL7NhCZwb1E4CFEpzq1Ds6iTUpMF5XRpHwqDJNo=',
-            },
-            concept: {
-                host: 'syrconnect.de',
-                appName: 'concept CONNECT',
-                pkg: 'de.consoft.isg.concept.connect',
-                cryptKey: 'TQh4nNlMG04Po2HyOgiL1064MK5mMOvkrMucUCBALIZKA4sIcgJ+pjj2Y1g3n+45',
-                cryptVector: 'bPOhrL7NhCZwb1E4CFEpzq1Ds6iTUpMF5XRpHwqDJNo=',
-            },
-            ditech: {
-                host: 'syrconnect.de',
-                appName: 'DITECH Geräte',
-                pkg: 'de.consoft.sanitaerunion.ditech.connect',
-                cryptKey: 'TQh4nNlMG04Po2HyOgiL1064MK5mMOvkrMucUCBALIZKA4sIcgJ+pjj2Y1g3n+45',
-                cryptVector: 'bPOhrL7NhCZwb1E4CFEpzq1Ds6iTUpMF5XRpHwqDJNo=',
-            },
-            optima: {
-                host: 'syrconnect.de',
-                appName: 'optima CONNECT',
-                pkg: 'de.consoft.isg.optima.connect',
-                cryptKey: 'TQh4nNlMG04Po2HyOgiL1064MK5mMOvkrMucUCBALIZKA4sIcgJ+pjj2Y1g3n+45',
-                cryptVector: 'bPOhrL7NhCZwb1E4CFEpzq1Ds6iTUpMF5XRpHwqDJNo=',
-            },
-            rwc: {
-                host: 'rwcmultisafe.com',
-                appName: 'RwcMultisafe',
-                pkg: 'de.consoft.rwc.connect',
-                cryptKey: '/Kw4BYbtziKm86EgdCvydMB1wc0ewZ8Da2ySHuUatZDWtWlLllF5ICV6/rS03/ii',
-                cryptVector: 'fSsr1qI0JFuCXbxLHdBT/R0AbFDQNvKGimWmrmGNVvU=',
-            },
-            polygonvatro: {
-                host: 'polygonvatro-connect.de',
-                appName: 'POLYGONVATRO Connect',
-                pkg: 'de.consoft.polygonvatro.connect',
-                cryptKey: 'yNKCPje+GkPWJ/wvQC71JcH6ee2Q1hhSORbi1Der+uV/oFXOr0U6qZzB9ysysFBq',
-                cryptVector: 'CqBWdQ1PJSqhhWV4sGAFkJxuuBvtjdav+/ScxgBnYH0=',
-            },
-        };
-        this.backend = backends[this.config.backend] || backends.syr;
-        this.key = this.decryptCryptValue(this.backend.cryptKey);
-        this.iv = this.decryptCryptValue(this.backend.cryptVector);
-        this.log.info(`Using backend ${this.backend.host}`);
-
-        this.updateInterval = null;
-        this.session = {};
-        // axios has no timeout by default (0 = wait forever). A request to the cloud that never gets an answer would
-        // block the adapter for good: at startup getProjects() would never return, and onReady() would never set up
-        // the intervals.
-        this.requestClient.defaults.timeout = 30 * 1000;
-        this.subscribeStates('*');
-        this.log.info('Get projects and devices');
-        await this.getProjects();
-        await this.updateDevices();
-        await this.getStatistics();
-
-        // this.setInterval() of the adapter instead of the global setInterval(): the adapter clears these intervals
-        // itself when it stops (repository checker E5004)
-        this.updateInterval = this.setInterval(
-            async () => {
-                await this.updateDevices();
-            },
-            this.config.interval * 60 * 1000,
-        );
-
-        this.log.info('Statistics fetched every 6 hours');
-        this.statisticInterval = this.setInterval(
-            async () => {
-                await this.getStatistics();
-            },
-            1000 * 60 * 60 * 6,
-        );
-        //every 1 week
-        this.refreshTokenInterval = this.setInterval(
-            async () => {
-                await this.getProjects();
-            },
-            1000 * 60 * 60 * 24 * 7,
-        );
+        await this.loadExistingDevices();
+        this.subscribeStates('*.settings.*');
+        this.subscribeStates('*.remote.*');
+        await this.poll();
     }
-    async getProjects() {
-        //create timestamp format YYYY-MM-DD HH:MM:SS
-        const timestamp = new Date().toISOString().replace(/T/, ' ').replace(/\..+/, '');
-        // tzo is the UTC offset of the client, which the app sends with the login: the current offset of the local time
-        // zone including daylight saving time (e.g. 01:00:00 in winter and 02:00:00 in summer in Germany), in the format
-        // of the cloud: HH:MM:SS, no sign when positive, "-" when negative (e.g. -05:00:00, 05:30:00).
-        const offset = -new Date().getTimezoneOffset();
-        const pad = n => String(n).padStart(2, '0');
-        const tzo = `${offset < 0 ? '-' : ''}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}:00`;
-        const payload = `<nfo v="${this.backend.appName}" version="3.7.10" osv="15.8.3" os="iOS" dn="iPhone" ts="${timestamp}" tzo="${tzo}" lng="de" reg="DE" /><usr n="${this.escapeXml(this.config.username)}" v="${this.escapeXml(this.config.password)}" />`;
-        await this.requestClient({
-            method: 'post',
-            maxBodyLength: Infinity,
-            url: `https://${this.backend.host}/WebServices/Api/SyrApiService.svc/REST/GetProjects`,
-            headers: {
-                'Content-Type': 'text/xml',
-                Connection: 'keep-alive',
-                Accept: '*/*',
-                'User-Agent': this.userAgent,
-                'Accept-Language': 'de-DE,de;q=0.9',
-            },
-            data: `<?xml version="1.0" encoding="utf-8"?><sc><api version="1.0">${payload}</api></sc>`,
-        })
-            .then(async res => {
-                this.log.debug(JSON.stringify(res.data));
-                const encryptedXml = JSON.parse(
-                    convert.xml2json(res.data, { compact: true, spaces: 2, nativeTypeAttributes: true }),
-                );
 
-                const decrypted = this.decryptPayload(encryptedXml.sc.api._text);
-                this.log.debug(decrypted);
-                const convertedJson = convert.xml2json(`<xml>${decrypted}</xml>`, {
-                    compact: true,
-                    spaces: 2,
-                    nativeTypeAttributes: true,
-                });
-                const parsedJSON = JSON.parse(convertedJson);
-                this.log.debug(JSON.stringify(parsedJSON));
-                // Server rejects the login without a usr node (e.g. wrong credentials or account on a different backend)
-                if (!parsedJSON.xml || !parsedJSON.xml.usr) {
-                    const msg = parsedJSON.xml && parsedJSON.xml.msg && parsedJSON.xml.msg._attributes;
-                    this.log.error(
-                        `Login abgelehnt${msg ? `: ${msg.hl} - ${msg.v}` : ''}. Bitte Benutzername/Passwort prüfen bzw. ob das Konto auf ${this.backend.host} gültig ist.`,
-                    );
-                    this.setState('info.connection', false, true);
-                    return;
-                }
-                this.session = parsedJSON.xml.usr._attributes;
-                this.setState('info.connection', true, true);
-                if (!parsedJSON.xml.prs || !parsedJSON.xml.prs.pre) {
-                    this.log.info('Found 0 projects');
-                    return;
-                }
-                // if (Array.isArray(json.prs.pre)) {
-                // test if pre is an array
-                let projectArray = parsedJSON.xml.prs.pre;
-                if (!Array.isArray(parsedJSON.xml.prs.pre)) {
-                    projectArray = [parsedJSON.xml.prs.pre];
-                }
-                this.log.info(`Found ${projectArray.length} projects`);
-                for (let project of projectArray) {
-                    project = project._attributes;
-                    const id = project.id;
-                    const name = project.n;
-
-                    await this.extendObject(id, {
-                        type: 'device',
-                        common: {
-                            name: name,
-                        },
-                        native: {},
-                    });
-
-                    this.json2iob.parse(`${id}.general`, project, {
-                        forceIndex: true,
-                        channelName: 'General Information',
-                    });
-                    await this.getDeviceList(id);
-                }
-            })
-            .catch(error => {
-                this.log.error(error);
-                error.response && this.log.error(JSON.stringify(error.response.data));
-            });
-    }
-    async getDeviceList(projectId) {
-        let payload = `<?xml version="1.0" encoding="utf-8"?><sc><si v="App-3.7.10-de-DE-iOS-iPhone-15.8.3-${this.backend.pkg}" /><us ug="${this.session.id}" /><prs><pr pg="${projectId}" /></prs></sc>`;
-        this.checksum.resetChecksum();
-        this.checksum.addXmlToChecksum(payload);
-        const checksum = this.checksum.getChecksum();
-        payload = payload.replace('</sc>', `<cs v="${checksum}"/></sc>`);
-        await this.requestClient({
-            method: 'post',
-            maxBodyLength: Infinity,
-            url: `https://${this.backend.host}/WebServices/SyrControlWebServiceTest2.asmx/GetProjectDeviceCollections`,
-            headers: {
-                Host: this.backend.host,
-                'Content-Type': 'application/x-www-form-urlencoded',
-                Connection: 'keep-alive',
-                Accept: '*/*',
-                'User-Agent': this.userAgent,
-                'Accept-Language': 'de-DE,de;q=0.9',
-            },
-            data: {
-                xml: payload,
-            },
-        })
-            .then(async res => {
-                this.log.debug(JSON.stringify(res.data));
-
-                const convertedJson = convert.xml2json(res.data, {
-                    compact: true,
-                    spaces: 2,
-                    nativeTypeAttributes: true,
-                });
-                this.log.debug(convertedJson);
-                const jsonParsed = JSON.parse(convertedJson);
-                // this.log.info(`Found ${json.prs} devices`);
-                // if (Array.isArray(json.prs.pre)) {
-                // test if pre is an array
-                let deviceArray;
-
-                // Handle both cases: dvs.d as array (current API) or dvs as direct array (fallback)
-                if (jsonParsed.sc.dvs && jsonParsed.sc.dvs.d) {
-                    // Case where devices are in dvs.d (current API structure)
-                    deviceArray = jsonParsed.sc.dvs.d;
-                    if (!Array.isArray(deviceArray)) {
-                        deviceArray = [deviceArray];
-                    }
-                } else if (Array.isArray(jsonParsed.sc.dvs)) {
-                    // Fallback case where dvs is directly an array
-                    deviceArray = jsonParsed.sc.dvs;
-                } else if (jsonParsed.sc.dvs) {
-                    // Fallback case where dvs is a single object
-                    deviceArray = [jsonParsed.sc.dvs];
-                } else {
-                    this.log.error('No devices found in API response');
-                    return;
-                }
-
-                this.log.info(`Found ${deviceArray.length} devices in project ${projectId}`);
-                for (const device of deviceArray) {
-                    // Handle the device attributes properly
-                    const deviceAttrs = device._attributes || device;
-                    const id = deviceAttrs.dclg;
-
-                    // getProjects() runs again on every new login (weekly and when the cloud rejects the session token,
-                    // see sendRequest()) and reads the device list again: update a known device instead of adding it a
-                    // second time, which would poll it twice
-                    const deviceInfo = { id: deviceAttrs.dclg, pg: projectId, dk: parseInt(deviceAttrs.dk) || 0 };
-                    const knownIndex = this.deviceArray.findIndex(d => d.id === deviceInfo.id);
-                    if (knownIndex === -1) {
-                        this.deviceArray.push(deviceInfo);
-                    } else {
-                        this.deviceArray[knownIndex] = deviceInfo;
-                    }
-                    const name = deviceAttrs.dfw;
-
-                    await this.extendObject(`${projectId}.${id}`, {
-                        type: 'device',
-                        common: {
-                            name: name,
-                        },
-                        native: {},
-                    });
-                    await this.extendObject(`${projectId}.${id}.statistic`, {
-                        type: 'channel',
-                        common: {
-                            name: 'Statistic of the device',
-                        },
-                        native: {},
-                    });
-                    await this.extendObject(`${projectId}.${id}.remote`, {
-                        type: 'channel',
-                        common: {
-                            name: 'Remote Controls',
-                        },
-                        native: {},
-                    });
-
-                    const remoteArray = [
-                        { command: 'Refresh', name: 'True = Refresh' },
-                        { command: 'setSIR', name: 'Regenerate now' },
-                        { command: 'setSDR', name: 'Regenerate later' },
-                        { command: 'setSMR', name: 'Multi regenerate' },
-                        { command: 'setRST', name: 'Reset device' },
-                        { command: 'setCFG', name: 'Apply configuration' },
-                    ];
-                    remoteArray.forEach(remote => {
-                        this.extendObject(`${projectId}.${id}.remote.${remote.command}`, {
-                            type: 'state',
-                            common: {
-                                name: remote.name || '',
-                                type: remote.type || 'boolean',
-                                role: remote.role || 'boolean',
-                                def: remote.def == null ? false : remote.def,
-                                write: true,
-                                read: true,
-                            },
-                            native: {},
-                        });
-                    });
-                    this.json2iob.parse(`${projectId}.${id}.info`, device, {
-                        forceIndex: true,
-                        channelName: 'Information',
-                    });
-                }
-            })
-            .catch(error => {
-                this.log.error('Failed to get device list');
-                this.log.error(error);
-                error.response && this.log.error(JSON.stringify(error.response.data));
-            });
-    }
-    async updateDevices() {
-        // Without a session token or devices (e.g. the cloud was not reachable at startup, or the device list failed)
-        // nothing would be polled until the weekly login of refreshTokenInterval. Log in again at every poll until it
-        // works. An account without devices logs in at every poll, which does no harm.
-        if (!this.session.id || this.deviceArray.length === 0) {
-            await this.relogin();
-        }
-        for (const device of this.deviceArray) {
-            this.log.debug(`Update device: ${device.id}`);
-            await this.sendRequest(
-                `https://${this.backend.host}/WebServices/SyrControlWebServiceTest2.asmx/GetDeviceCollectionStatus`,
-                `<col><dcl dclg="${device.id}" fref="1" /></col>`,
-            )
-                .then(async res => {
-                    this.log.debug(JSON.stringify(res.data));
-                    try {
-                        const convertedJson = convert.xml2json(res.data, {
-                            compact: true,
-                            spaces: 2,
-                            nativeTypeAttributes: true,
-                        });
-                        this.log.debug(convertedJson);
-                        const jsonParsed = JSON.parse(convertedJson);
-                        if (jsonParsed.sc.msg) {
-                            this.log.error(JSON.stringify(jsonParsed.sc.msg));
-                            return;
-                        }
-                        if (this.isBrokenResponse(jsonParsed.sc)) {
-                            this.log.debug(`Ignoring broken status response of device ${device.id}`);
-                            return;
-                        }
-                        delete jsonParsed.cs;
-                        delete jsonParsed.sc.cs;
-                        this.replaceAttributesTagWithChildren(jsonParsed.sc);
-                        const deviceUnits = this.convertDeviceValues(device.id, jsonParsed.sc);
-                        this.json2iob.parse(`${device.pg}.${device.id}.status`, jsonParsed.sc, {
-                            preferedArrayName: 'n',
-                            channelName: 'Status',
-                            write: true,
-                            descriptions: description,
-                            units: { ...units, ...deviceUnits },
-                        });
-                    } catch (error) {
-                        this.log.error('Failed to parse response');
-                        this.log.error(error);
-                        this.log.error(error.stack);
-                    }
-                })
-                .catch(error => {
-                    this.log.error('Failed to get device list');
-                    this.log.error(error);
-                    error.response && this.log.error(JSON.stringify(error.response.data));
-                });
-        }
-    }
-    async getStatistics() {
-        const baseUrl = `https://${this.backend.host}/WebServices/SyrControlWebServiceTest2.asmx/`;
-
-        for (const device of this.deviceArray) {
-            this.log.debug(`Get Statistics device: ${device.id}`);
-
-            const statsConfig = this.getStatisticsConfig(device);
-            if (!statsConfig) {
-                this.log.debug(`No statistics config for device: ${device.id}`);
+    /**
+     * Read the device objects of an earlier run, so devices that are gone can be removed.
+     *
+     * Objects of version 1 (a raw copy of the answers) are deleted: they do not fit the object tree of version 2.
+     */
+    async loadExistingDevices() {
+        const objects = await this.getAdapterObjectsAsync();
+        for (const [fullId, object] of Object.entries(objects)) {
+            const id = fullId.slice(this.namespace.length + 1);
+            const [deviceId, channel, ...rest] = id.split('.');
+            if (deviceId === 'info') {
                 continue;
             }
-
-            for (const stat of statsConfig.payloads) {
-                await this.sendRequest(
-                    statsConfig.url.startsWith('http') ? statsConfig.url : baseUrl + statsConfig.url,
-                    `<col><dcl dclg="${device.id}">${stat.sh}</dcl></col>`,
-                )
-                    .then(async res => {
-                        this.log.debug(JSON.stringify(res.data));
-                        try {
-                            const convertedJson = convert.xml2json(res.data, {
-                                compact: true,
-                                spaces: 2,
-                                nativeTypeAttributes: true,
-                            });
-                            this.log.debug(convertedJson);
-                            const jsonParsed = JSON.parse(convertedJson);
-                            if (!jsonParsed.sc) {
-                                this.log.debug(`No statistics found for: ${stat.name}`);
-                                return;
-                            }
-                            if (jsonParsed.sc.msg) {
-                                this.log.error(JSON.stringify(jsonParsed.sc.msg));
-                                return;
-                            }
-                            delete jsonParsed.cs;
-                            delete jsonParsed.sc.cs;
-                            this.replaceAttributesTagWithChildren(jsonParsed.sc);
-                            this.json2iob.parse(`${device.pg}.${device.id}.statistic.${stat.name}`, jsonParsed.sc, {
-                                preferedArrayName: 'n',
-                                forceIndex: true,
-                                channelName: 'Statistic',
-                                write: true,
-                                descriptions: description,
-                                units: units,
-                            });
-                        } catch (error) {
-                            this.log.error('Failed to parse statistics response');
-                            this.log.error(error);
-                            this.log.error(error.stack);
-                        }
-                    })
-                    .catch(error => {
-                        this.log.error(`Failed to get statistics for: ${stat.name}`);
-                        this.log.error(error);
-                        error.response && this.log.error(JSON.stringify(error.response.data));
-                    });
+            const deviceObject = objects[`${this.namespace}.${deviceId}`];
+            const isCurrent =
+                deviceObject?.type === 'device' &&
+                deviceObject.native?.serialNumber !== undefined &&
+                (channel === undefined || channel in CHANNELS || channel === STATISTICS_CHANNEL);
+            if (!isCurrent) {
+                this.log.debug(`Removing ${id} of an earlier version`);
+                await this.delObjectAsync(id);
+                continue;
             }
-        }
-    }
-    /**
-     * Returns true if a status response is broken and must be ignored, so that the states keep their values.
-     * The cloud sometimes answers for an online device (dst 2) with getSRN, getALA, getNOT and getWRN only, seen
-     * often on the Trio DFR/LS. Stored, these answers would make the states flap. A device the cloud reports offline
-     * (dst 0 = never online, 1 = offline) has no more data than that; its answer is genuine and passed on. An online
-     * device in the same answer is still checked.
-     * This is a heuristic: no list of keys makes an answer complete, and the check is extended when the cloud sends
-     * other broken answers.
-     *
-     * @param sc The sc element of the parsed response, before replaceAttributesTagWithChildren()
-     */
-    isBrokenResponse(sc) {
-        const brokenNames = ['getSRN', 'getALA', 'getNOT', 'getWRN'];
-        const devices = sc.dvs && sc.dvs.d ? [].concat(sc.dvs.d) : [];
-        const onlineDevices = devices.filter(d => {
-            const dst = d._attributes && d._attributes.dst;
-            return dst !== 0 && dst !== 1;
-        });
-        if (onlineDevices.length === 0) {
-            return false;
-        }
-        return onlineDevices.every(d => {
-            const names = [d.c || []].flat().map(c => c._attributes && c._attributes.n);
-            return names.length > 0 && names.every(name => brokenNames.includes(name));
-        });
-    }
-
-    getStatisticsConfig(device) {
-        const dk = device.dk || 0;
-        this.log.debug(`Device ${device.id} has dk=${dk}`);
-
-        if (dk >= 1500) {
-            return {
-                url: 'GetMuCoStatistics',
-                payloads: [{ name: 'Wasser', sh: '<sh t="1" rtyp="1" lg="de" rg="DE" unit="l" />' }],
-            };
-        }
-        if (dk >= 1200) {
-            return {
-                url: 'GetNeoSoftStatistics',
-                payloads: [
-                    { name: 'Wasser', sh: '<sh t="1" rtyp="1" lg="de" rg="DE" unit="l" />' },
-                    { name: 'Salz', sh: '<sh t="2" rtyp="1" lg="de" rg="DE" unit="kg" />' },
-                ],
-            };
-        }
-        if (dk >= 1100) {
-            return {
-                url: 'GetTrioLsStatistics',
-                payloads: [{ name: 'Wasser', sh: '<sh t="1" rtyp="1" lg="de" rg="DE" unit="l" />' }],
-            };
-        }
-        if (dk >= 190) {
-            return {
-                url: 'GetDosingPumpStatistics',
-                payloads: [
-                    { name: 'Dosierung', sh: '<sh t="1" rtyp="1" lg="de" rg="DE" unit="ml" />' },
-                    { name: 'Wasser', sh: '<sh t="2" rtyp="1" lg="de" rg="DE" unit="l" />' },
-                ],
-            };
-        }
-        if (dk >= 180) {
-            return {
-                url: 'GetHygBoxStatistics',
-                payloads: [{ name: 'Wasser', sh: '<sh t="1" rtyp="1" lg="de" rg="DE" unit="l" />' }],
-            };
-        }
-        if (dk >= 160) {
-            return {
-                url: 'GetAllInOnePlusStatistics',
-                payloads: [{ name: 'Wasser', sh: '<sh t="1" rtyp="1" lg="de" rg="DE" unit="l" />' }],
-            };
-        }
-        if (dk >= 140) {
-            return {
-                url: 'GetSafeTechStatistics',
-                payloads: [{ name: 'Wasser', sh: '<sh t="1" rtyp="1" lg="de" rg="DE" unit="l" />' }],
-            };
-        }
-        if (dk >= 120) {
-            return {
-                url: 'GetSafeFloorStatistics',
-                payloads: [
-                    { name: 'Temperatur', sh: '<sh t="1" rtyp="1" lg="de" rg="DE" unit="°C" />' },
-                    { name: 'Feuchtigkeit', sh: '<sh t="2" rtyp="1" lg="de" rg="DE" unit="%" />' },
-                ],
-            };
-        }
-        if (dk >= 80) {
-            return {
-                url: 'GetLexPlusStatistics',
-                payloads: [
-                    { name: 'Wasser', sh: '<sh t="1" rtyp="1" lg="de" rg="DE" unit="l" />' },
-                    { name: 'Salz', sh: '<sh t="2" rtyp="1" lg="de" rg="DE" unit="kg" />' },
-                ],
-            };
-        }
-        if (dk >= 40) {
-            return {
-                url: `https://${this.backend.host}/WebServices/SyrConnectLimexWebService.asmx/GetSaltConsumption`,
-                payloads: [
-                    { name: 'Wasser', sh: '<sh t="1" rtyp="1" lg="de" rg="DE" unit="l" />' },
-                    { name: 'Salz', sh: '<sh t="2" rtyp="1" lg="de" rg="DE" unit="kg" />' },
-                ],
-            };
-        }
-        if (dk >= 20) {
-            return {
-                url: 'GetFillingVolumeConsumption',
-                payloads: [{ name: 'Wasser', sh: '<sh t="1" rtyp="1" lg="de" rg="DE" unit="l" />' }],
-            };
-        }
-        return {
-            url: 'GetWaterConsumption',
-            payloads: [{ name: 'Wasser', sh: '<sh t="1" rtyp="1" lg="de" rg="DE" unit="l" />' }],
-        };
-    }
-    /**
-     * Sends a request with the current session token and checksum and returns the response.
-     * The cloud does not answer a rejected or expired session token with an HTTP error, but with HTTP 200 and only
-     * a message instead of the data, always in German:
-     * <msg v="Der Access-Token ist ungültig oder abgelaufen. Bitte loggen Sie sich erneut ein." hl="Ungültiger Token !" mtid="1" />
-     * The lifetime of a session is not known. On this answer the adapter logs in again and repeats the request once
-     * with the new token, so that a command is not lost. Only once: if the new token is rejected as well (e.g. during
-     * a cloud outage), the answer is handled like any other error and the next poll tries again.
-     *
-     * @param url URL of the web service method
-     * @param body XML elements after the session token, e.g. <col>...</col>
-     * @param [retry] Log in again and repeat the request when the token is rejected
-     */
-    async sendRequest(url, body, retry = true) {
-        let payload = `<?xml version="1.0" encoding="utf-8"?><sc><si v="App-3.7.10-de-DE-iOS-iPhone-15.8.3-${this.backend.pkg}" /><us ug="${this.session.id}" />${body}</sc>`;
-        this.checksum.resetChecksum();
-        this.checksum.addXmlToChecksum(payload);
-        const checksum = this.checksum.getChecksum();
-        payload = payload.replace('</sc>', `<cs v="${checksum}"/></sc>`);
-        this.log.debug(`Payload: ${payload}`);
-        const res = await this.requestClient({
-            method: 'post',
-            maxBodyLength: Infinity,
-            url: url,
-            headers: {
-                Host: this.backend.host,
-                'Content-Type': 'application/x-www-form-urlencoded',
-                Connection: 'keep-alive',
-                Accept: '*/*',
-                'User-Agent': this.userAgent,
-                'Accept-Language': 'de-DE,de;q=0.9',
-            },
-            data: {
-                xml: payload,
-            },
-        });
-        if (retry && this.isSessionRejected(res.data)) {
-            this.log.info('Session token rejected or expired, logging in again');
-            await this.relogin();
-            return this.sendRequest(url, body, false);
-        }
-        return res;
-    }
-    /**
-     * Returns true if the response is <msg mtid="1" />, the answer to a rejected or expired session token.
-     * mtid="1" does not tell a rejected token from other errors: during a cloud outage the answer is
-     * <msg v="An error has occurred." hl="Error" mtid="1" />. Then the new login fails as well, and the repeated
-     * request gets the same answer, which is logged as before.
-     *
-     * @param data Response body
-     */
-    isSessionRejected(data) {
-        try {
-            const parsed = JSON.parse(convert.xml2json(data, { compact: true, nativeTypeAttributes: true }));
-            const msg = parsed.sc && parsed.sc.msg;
-            return !!(msg && msg._attributes && msg._attributes.mtid === 1);
-        } catch {
-            return false;
-        }
-    }
-    /**
-     * Logs in again. A poll and a command can run at the same time and both get the rejection; they share one login
-     * instead of sending two, the second request waits for the first login. getProjects() also reads the device
-     * list again.
-     */
-    async relogin() {
-        if (!this.reloginPromise) {
-            this.reloginPromise = this.getProjects().finally(() => {
-                this.reloginPromise = null;
-            });
-        }
-        await this.reloginPromise;
-    }
-    replaceAttributesTagWithChildren(json) {
-        //replace attributes tag with children
-        for (const key in json) {
-            if (key === '_attributes') {
-                for (const attribute in json[key]) {
-                    json[attribute] = json[key][attribute];
+            if (object.type === 'device') {
+                this.existingDevices ??= new Map();
+                this.existingDevices.set(deviceId, object.native?.projectId ?? null);
+            } else if (object.type === 'state' && rest.length && channel !== 'info' && channel !== STATISTICS_CHANNEL) {
+                this.existingStates ??= new Map();
+                if (!this.existingStates.has(deviceId)) {
+                    this.existingStates.set(deviceId, new Set());
                 }
-                delete json[key];
-            } else if (typeof json[key] === 'object') {
-                this.replaceAttributesTagWithChildren(json[key]);
+                this.existingStates.get(deviceId)?.add(`${channel}.${rest.join('.')}`);
             }
         }
     }
-    /**
-     * Escapes a value for an XML attribute.
-     * The requests are built as strings. A password or a command value with &, <, > or a quote would make the XML
-     * invalid: the cloud rejects the login, and with a quote even addXmlToChecksum() fails, because it parses the
-     * request to compute the checksum. The cloud decodes the entities, and the checksum is computed over the decoded
-     * values, so the value arrives unchanged.
-     *
-     * @param value Value of the attribute
-     */
-    escapeXml(value) {
-        return String(value)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&apos;');
+
+    /** Fetch the status of all devices and schedule the next update. */
+    async poll() {
+        if (this.pollTimer) {
+            this.clearTimeout(this.pollTimer);
+            this.pollTimer = undefined;
+        }
+        if (this.polling || this.stopped || !this.api) {
+            return;
+        }
+        this.polling = true;
+        try {
+            if (this.api instanceof lib.SyrConnectJsonApi) {
+                await this.pollLocal(this.api);
+            } else {
+                await this.pollCloud(this.api);
+            }
+            this.updateSucceeded();
+        } catch (err) {
+            this.updateFailed(err);
+        } finally {
+            this.polling = false;
+        }
+        if (!this.stopped) {
+            this.pollTimer = this.setTimeout(() => this.poll(), this.currentIntervalMs);
+        }
     }
+
     /**
-     * Returns the raw bytes of an encrypted cryptKey or cryptVector of the app config.
-     * The apps do not ship the key and IV of the login response in clear text: their config holds the base64 text
-     * of the AES-256-CBC encrypted (PKCS7 padding) base64 text of the raw bytes. The secure key and vector they are
-     * encrypted with are the same in all apps. Decrypting them here, instead of keeping the decrypted bytes, lets
-     * new values be copied from an app config unchanged.
+     * Fetch all projects and devices of the cloud account.
      *
-     * @param value Encrypted value of the app config
+     * @param {import('./lib/syrconnect/xmlApi').SyrConnectXmlApi} api - Cloud client
      */
-    decryptCryptValue(value) {
-        const secureKey = Buffer.from('v6XrGwdRGjcUNlM5BPYEPDEWExpNB4jWdmlMjtGljZ4=', 'base64');
-        const secureVector = Buffer.from('4zfS5TBSqLpnRlKwOZt/CQ==', 'base64');
-        const decipher = crypto.createDecipheriv('aes-256-cbc', secureKey, secureVector);
-        const text = decipher.update(value, 'base64', 'utf8') + decipher.final('utf8');
-        return Buffer.from(text, 'base64');
+    async pollCloud(api) {
+        await api.ensureSession();
+        /** @type {Set<string>} */
+        const seen = new Set();
+        let projectsFailed = 0;
+        for (const project of api.projects) {
+            let devices;
+            try {
+                devices = await api.getDevices(project.id);
+            } catch (err) {
+                if (err instanceof lib.SyrConnectAuthError) {
+                    throw err;
+                }
+                projectsFailed++;
+                this.logError(`Device list of project ${project.name} failed: ${err.message}`);
+                // The devices of this project keep their states
+                for (const device of this.devices.values()) {
+                    if (device.projectId === project.id) {
+                        seen.add(device.id);
+                    }
+                }
+                continue;
+            }
+            for (const device of devices) {
+                const id = this.deviceId(device.id);
+                seen.add(id);
+                try {
+                    const status = await api.getDeviceStatus(device.id);
+                    await this.updateDevice(id, device.id, device.name, project.id, status, {
+                        dk: device.dk,
+                        dkv: device.dkv,
+                        sbt: device.sbt,
+                    });
+                    await this.updateStatistics(api, id);
+                } catch (err) {
+                    if (err instanceof lib.SyrConnectAuthError) {
+                        throw err;
+                    }
+                    await this.deviceFailed(id, err);
+                }
+            }
+        }
+        if (api.projects.length && projectsFailed === api.projects.length) {
+            throw new lib.SyrConnectConnectionError('No project could be fetched');
+        }
+        await this.removeDevicesNotIn(seen);
     }
-    decryptPayload(payload) {
-        const encryptedBuffer = Buffer.from(payload, 'base64');
-        const decipher = crypto.createDecipheriv('aes-256-cbc', this.key, this.iv);
-        decipher.setAutoPadding(false);
-        let decrypted = decipher.update(encryptedBuffer, undefined, 'utf8');
-        decrypted += decipher.final('utf8');
-        return decrypted;
-    }
+
     /**
-     * Returns the water hardness unit table (getWHU) of the device family, or undefined for devices without one.
-     * getWHU is a code, and every device family numbers the units differently (0 is always °dH). The table is used to
-     * store the unit instead of the code, to give getIWH/getOWH their unit, and to convert a unit written by the user
-     * back to the code.
+     * Fetch the status of the local device.
      *
-     * @param deviceId Device ID
+     * The devices of an earlier configuration (the cloud or another local device) are removed after a valid status.
+     *
+     * @param {import('./lib/syrconnect/jsonApi').SyrConnectJsonApi} api - Local client
      */
-    getWhuUnitTable(deviceId) {
-        const device = this.deviceArray.find(d => d.id === deviceId);
+    async pollLocal(api) {
+        const status = await api.getDeviceStatus();
+        const serialNumber = lib.getSerialNumber(status);
+        if (!serialNumber) {
+            throw new lib.SyrConnectInvalidResponseError('The device reports no serial number (getSRN)');
+        }
+        const id = this.deviceId(serialNumber);
+        await this.updateDevice(id, serialNumber, serialNumber, null, status, null);
+        await this.removeDevicesNotIn(new Set([id]));
+    }
+
+    /**
+     * Return the object id of a device.
+     *
+     * @param {string} serialNumber - Serial number
+     * @returns {string} The id
+     */
+    deviceId(serialNumber) {
+        return serialNumber.replace(this.FORBIDDEN_CHARS, '_').replace(/[.\s]/g, '_');
+    }
+
+    /**
+     * Write the objects and states of a device from a status.
+     *
+     * @param {string} id - Object id
+     * @param {string} serialNumber - Serial number
+     * @param {string} name - Name
+     * @param {string | null} projectId - Project of the cloud
+     * @param {SyrConnectStatus | null} status - Status; null for an incomplete answer, which keeps the states
+     * @param {{ dk: number, dkv: number, sbt: number } | null} kind - Device kind of the cloud
+     */
+    async updateDevice(id, serialNumber, name, projectId, status, kind) {
+        let device = this.devices.get(id);
+        if (!status) {
+            this.log.debug(`Device ${name}: incomplete answer, the states keep their values`);
+            if (device) {
+                device.failingSince = null;
+            }
+            return;
+        }
+        const signature =
+            this.localSignature ??
+            lib.detectModelSignature(status, lib.MODEL_SIGNATURES, kind ?? {}) ??
+            lib.UNKNOWN_MODEL_SIGNATURE;
         if (!device) {
-            return undefined;
+            device = {
+                id,
+                serialNumber,
+                name,
+                projectId,
+                signature,
+                status,
+                datapoints: new Map(),
+                objects: this.existingStates?.get(id) ?? new Set(),
+                failingSince: null,
+                statisticsDueAt: 0,
+            };
+            this.devices.set(id, device);
+            if (signature === lib.UNKNOWN_MODEL_SIGNATURE) {
+                this.log.warn(
+                    `Device ${name}: unknown model (dk=${kind?.dk ?? '-'}, dkv=${kind?.dkv ?? '-'}, getCNA=${String(status.getCNA ?? '')}, getVER=${String(status.getVER ?? '')}); it gets no states. Please report the model.`,
+                );
+            }
         }
-        // Water hardness units (getWHU) of the MultiController and the All-in-One+: code -> unit
-        const whuUnitsMultiController = {
-            0: '°dH',
-            1: '°e',
-            2: '°fH',
-            3: 'ppm',
-        };
-        // Water hardness units (getWHU) per device family: code -> unit
-        // - hardnessInDh: the MultiController keeps the water hardness (getIWH, getOWH) in °dH whatever getWHU says;
-        //   getWHU is only the unit of its display. The LEX, the All-in-One+ and the NeoSoft report the hardness in the
-        //   unit of getWHU.
-        // - hardnessDivisors: code -> divisor of the water hardness; the NeoSoft reports mmol/l in tenths (15 = 1.5)
-        const whuUnitTables = [
+        device.name = name;
+        device.signature = signature;
+        device.status = status;
+        device.failingSince = null;
+
+        const [manufacturer, model] = signature.branded(this.service ?? null);
+        const offline = lib.isDeviceOffline(status.dst);
+        await this.writeObject(id, 'device', name, {
+            serialNumber,
+            projectId,
+            model: signature.name,
+            dk: kind?.dk ?? null,
+            dkv: kind?.dkv ?? null,
+            sbt: kind?.sbt ?? null,
+        });
+        for (const [channel, channelName] of Object.entries(CHANNELS)) {
+            await this.writeObject(`${id}.${channel}`, 'channel', channelName);
+        }
+        await this.writeState(
+            `${id}.info.unreach`,
             {
-                deviceKinds: [40, 80],
-                units: {
-                    0: '°dH',
-                    1: '°fH',
-                    2: '°e',
-                    3: 'mg/l CaCO₃',
-                    4: 'ppm',
-                    5: 'mmol/l',
-                    6: 'mval/l',
-                },
+                name: { en: 'Unreachable', de: 'Nicht erreichbar' },
+                type: 'boolean',
+                role: 'indicator.maintenance.unreach',
+                read: true,
+                write: false,
             },
+            offline,
+        );
+        await this.writeState(
+            `${id}.info.model`,
+            { name: { en: 'Model', de: 'Modell' }, type: 'string', role: 'info.model', read: true, write: false },
+            model,
+        );
+        await this.writeState(
+            `${id}.info.manufacturer`,
             {
-                deviceKinds: [160],
-                units: whuUnitsMultiController,
+                name: { en: 'Manufacturer', de: 'Hersteller' },
+                type: 'string',
+                role: 'text',
+                read: true,
+                write: false,
             },
+            manufacturer,
+        );
+        await this.writeState(
+            `${id}.info.serialNumber`,
             {
-                deviceKinds: [1500, 1501, 1502, 1503, 1504, 1505, 1506],
-                units: whuUnitsMultiController,
-                hardnessInDh: true,
+                name: { en: 'Serial number', de: 'Seriennummer' },
+                type: 'string',
+                role: 'info.serial',
+                read: true,
+                write: false,
             },
-            {
-                deviceKinds: [
-                    1200, 1206, 1207, 1208, 1209, 1210, 1211, 1212, 1213, 1214, 1215, 1216, 1217, 1218, 1219, 1220,
-                    1221, 1222,
-                ],
-                units: {
-                    0: '°dH',
-                    1: 'mmol/l',
-                    2: '°fH',
-                },
-                hardnessDivisors: {
-                    1: 10,
-                },
-            },
+            serialNumber,
+        );
+
+        if (signature === lib.UNKNOWN_MODEL_SIGNATURE) {
+            return;
+        }
+        const datapoints = buildDatapoints({
+            signature,
+            profile: profileOf(signature.name),
+            status,
+            local: this.api instanceof lib.SyrConnectJsonApi,
+            clearValue: /** @type {any} */ (this.api).clearValue,
+            language: this.uiLanguage,
+            existing: device.objects,
+        });
+        device.datapoints = new Map(datapoints.map(datapoint => [datapoint.id, datapoint]));
+        for (const datapoint of datapoints) {
+            await this.writeState(`${id}.${datapoint.id}`, datapoint.common, datapoint.value);
+            device.objects.add(datapoint.id);
+        }
+        // States the device no longer has: keys out of the allowlist, inactive profiles, other cartridge types
+        for (const stale of [...device.objects].filter(stateId => !device.datapoints.has(stateId))) {
+            this.log.debug(`Device ${name}: removing ${stale}`);
+            await this.delObjectAsync(`${id}.${stale}`);
+            this.objectCache.delete(`${id}.${stale}`);
+            device.objects.delete(stale);
+        }
+    }
+
+    /**
+     * Fetch the statistics of a cloud device every 12 hours and write them to its statistic channel.
+     *
+     * A failed or empty series is logged and keeps its states until the next fetch.
+     *
+     * @param {import('./lib/syrconnect/xmlApi').SyrConnectXmlApi} api - Cloud client
+     * @param {string} id - Object id
+     */
+    async updateStatistics(api, id) {
+        const device = this.devices.get(id);
+        if (!device?.signature.statistics.length || Date.now() < device.statisticsDueAt) {
+            return;
+        }
+        device.statisticsDueAt = Date.now() + STATISTICS_INTERVAL_MS;
+        await this.writeObject(`${id}.${STATISTICS_CHANNEL}`, 'channel', { en: 'Statistics', de: 'Statistik' });
+        for (const statistic of device.signature.statistics) {
+            let measurements;
+            try {
+                measurements = await api.getStatistics(device.serialNumber, statistic);
+            } catch (err) {
+                if (err instanceof lib.SyrConnectAuthError) {
+                    throw err;
+                }
+                this.logError(`Statistics ${statistic.key} of device ${device.name} failed: ${err.message}`);
+                continue;
+            }
+            if (!measurements.length) {
+                this.log.debug(`Device ${device.name}: no statistics ${statistic.key}`);
+                continue;
+            }
+            await this.writeStatistic(device, statistic, measurements);
+        }
+    }
+
+    /**
+     * Write minimum, maximum, average and the measurements of a statistics series.
+     *
+     * @param {DeviceState} device - Device
+     * @param {import('./lib/syrconnect/models').SyrConnectStatistic} statistic - Series
+     * @param {Array<[Date, number]>} measurements - Measurements, sorted by time
+     */
+    async writeStatistic(device, statistic, measurements) {
+        const values = measurements.map(([, value]) => value);
+        const name = [...device.datapoints.values()].find(datapoint => datapoint.id.endsWith(`.${statistic.key}`))
+            ?.common.name;
+        const base =
+            typeof name === 'object' && name
+                ? { en: name.en, de: name.de ?? name.en }
+                : { en: name ?? statistic.key, de: name ?? statistic.key };
+        const prefix = `${device.id}.${STATISTICS_CHANNEL}.${statistic.key}`;
+        /** @type {Array<[string, string, string, string, number]>} suffix, role, English, German, value */
+        const summaries = [
+            ['min', 'value.min', 'minimum', 'Minimum', Math.min(...values)],
+            ['max', 'value.max', 'maximum', 'Maximum', Math.max(...values)],
+            ['avg', 'value', 'average', 'Durchschnitt', values.reduce((sum, value) => sum + value, 0) / values.length],
         ];
-        return whuUnitTables.find(table => table.deviceKinds.includes(device.dk));
+        for (const [suffix, role, en, de, value] of summaries) {
+            await this.writeState(
+                `${prefix}_${suffix}`,
+                {
+                    name: { en: `${base.en} (${en})`, de: `${base.de} (${de})` },
+                    type: 'number',
+                    role,
+                    unit: statistic.unit,
+                    read: true,
+                    write: false,
+                },
+                value,
+            );
+        }
+        await this.writeState(
+            `${prefix}_measurements`,
+            {
+                name: { en: `${base.en} (measurements)`, de: `${base.de} (Messwerte)` },
+                type: 'string',
+                role: 'chart',
+                read: true,
+                write: false,
+            },
+            JSON.stringify(measurements.map(([date, value]) => ({ ts: date.getTime(), val: value }))),
+        );
     }
 
     /**
-     * Converts raw values to the units of lib/units.js, so that every device reports the same unit.
-     * The devices report some values in different units or formats, and lib/units.js can only give one unit per key.
-     * The conversions:
-     * - getFLO: l/h; the LEX family (dk 40 and 80) reports l/min, e.g. 4 = 240 l/h
-     * - getCYT: minutes; the LEX family reports mm:ss, e.g. 12:30 = 12.5 min
-     * - getPRS: bar; all devices report 1/10 bar, e.g. 40 = 4.0 bar
-     * - getWHU: the unit of the water hardness instead of its code, e.g. 0 = °dH; the codes differ per device family
-     * - getIWH, getOWH: in the unit of getWHU; the NeoSoft family reports mmol/l in tenths, e.g. 15 = 1.5 mmol/l
-     * - getLAR: UNIX timestamp in UTC; the LEXplus (dk 80) reports its local time as UNIX timestamp, read in the local
-     *   time zone.
-     * A value with a pending value (s) takes the pending value first, see the comment in the code.
+     * Handle a failed device in an otherwise working update: its states keep their values for up to an hour.
      *
-     * @param deviceId Device ID
-     * @param status Status after replaceAttributesTagWithChildren()
-     * @returns Units of this device that differ from lib/units.js, e.g. { getIWH: '°fH', getOWH: '°fH' }
+     * @param {string} id - Object id
+     * @param {Error} err - Error
      */
-    convertDeviceValues(deviceId, status) {
-        if (!status.dvs || !status.dvs.d) {
-            return {};
+    async deviceFailed(id, err) {
+        this.logError(`Status of device ${id} failed: ${err.message}`);
+        const device = this.devices.get(id);
+        if (!device) {
+            return;
         }
-        // Device kinds (dk) that report the flow (getFLO) in l/min: LEX, L10-L100, i-LEX (40), LEXplus10/10S/10SL (80);
-        // all other devices report l/h
-        const flowPerMinuteDeviceKinds = [40, 80];
-        const device = this.deviceArray.find(d => d.id === deviceId);
-        const flowPerMinute = !!device && flowPerMinuteDeviceKinds.includes(device.dk);
-        // Device kinds (dk) that report the last regeneration (getLAR) in local time instead of UTC: the LEXplus (80).
-        // Read as UTC, its value is one hour late in winter and two hours in summer (Germany).
-        const localTimeDeviceKinds = [80];
-        const localTime = !!device && localTimeDeviceKinds.includes(device.dk);
-        const whuUnitTable = this.getWhuUnitTable(deviceId);
-        const values = [status.dvs.d].flat().flatMap(d => [d.c || []].flat());
-        // A value can have a pending value s: the cloud has set it (e.g. a command), but the device has not applied it
-        // yet. A battery-powered SafeFloor applies a setting only when it connects, up to 12 hours later, and the valve
-        // (getAB) needs 60-120 seconds to move. The app shows s; once the device has applied it, s disappears and v holds
-        // the new value. Removing s also keeps the value a plain state: with s, json2iob would store the element as a
-        // channel <key> with v and s, which would keep stale values after s has disappeared.
-        // Done first for all values, so that a pending getWHU also decides the unit of the hardness, and a pending value
-        // is converted like the others.
-        for (const value of values) {
-            if (value.s !== undefined) {
-                value.v = value.s;
-                delete value.s;
-            }
+        device.failingSince ??= Date.now();
+        if (Date.now() - device.failingSince >= UNREACHABLE_TIMEOUT_MS) {
+            await this.setStateChangedAsync(`${id}.info.unreach`, true, true);
         }
-        const whuValue = values.find(value => value.n === 'getWHU');
-        const whuCode = whuValue ? Number(whuValue.v) : undefined;
-        const hardnessUnit = whuUnitTable && (whuUnitTable.hardnessInDh ? '°dH' : whuUnitTable.units[whuCode]);
-        const hardnessDivisor =
-            (whuUnitTable && whuUnitTable.hardnessDivisors && whuUnitTable.hardnessDivisors[whuCode]) || 1;
-        for (const value of values) {
-            if (value.n === 'getFLO' && flowPerMinute && !isNaN(Number(value.v))) {
-                value.v = Number(value.v) * 60;
-            }
-            if (value.n === 'getPRS' && !isNaN(Number(value.v))) {
-                value.v = Number(value.v) / 10;
-            }
-            if (value.n === 'getWHU' && whuUnitTable && whuUnitTable.units[Number(value.v)]) {
-                value.v = whuUnitTable.units[Number(value.v)];
-            }
-            if ((value.n === 'getIWH' || value.n === 'getOWH') && hardnessDivisor !== 1 && !isNaN(Number(value.v))) {
-                value.v = Number(value.v) / hardnessDivisor;
-            }
-            // 0 means no regeneration yet. new Date(year, month, ...) reads the wall time in the local time zone of the
-            // adapter, with the offset of that day, also across the change of daylight saving time. A LEXplus in another
-            // time zone than the adapter is off by the difference.
-            if (value.n === 'getLAR' && localTime && Number(value.v) > 0) {
-                const wallTime = new Date(Number(value.v) * 1000);
-                value.v =
-                    new Date(
-                        wallTime.getUTCFullYear(),
-                        wallTime.getUTCMonth(),
-                        wallTime.getUTCDate(),
-                        wallTime.getUTCHours(),
-                        wallTime.getUTCMinutes(),
-                        wallTime.getUTCSeconds(),
-                    ).getTime() / 1000;
-            }
-            const cyt = value.n === 'getCYT' && /^(\d+):(\d{2})$/.exec(String(value.v).trim());
-            if (cyt) {
-                value.v = Number(cyt[1]) + Number(cyt[2]) / 60;
-            }
-        }
-        return hardnessUnit ? { getIWH: hardnessUnit, getOWH: hardnessUnit } : {};
     }
 
     /**
-     * Is called when adapter shuts down - callback has to be called under any circumstances!
+     * Remove the devices that a valid answer no longer lists: they were deleted from the account, or the configuration
+     * names another connection or device.
      *
-     * @param {() => void} callback Function that must be called when the adapter is done
+     * @param {Set<string>} seen - Ids of the devices in the answer
      */
-    async onUnload(callback) {
-        try {
+    async removeDevicesNotIn(seen) {
+        const known = new Set([...this.devices.keys(), ...(this.existingDevices?.keys() ?? [])]);
+        for (const id of known) {
+            if (!seen.has(id)) {
+                this.log.info(`Device ${id} is no longer reported; removing its objects`);
+                await this.delObjectAsync(id, { recursive: true });
+                this.devices.delete(id);
+                this.existingDevices?.delete(id);
+                for (const key of [...this.objectCache.keys()].filter(key => key === id || key.startsWith(`${id}.`))) {
+                    this.objectCache.delete(key);
+                }
+            }
+        }
+    }
+
+    /** Reset the error state after a successful update. */
+    updateSucceeded() {
+        if (this.failingSince !== null) {
+            this.log.info('Connection restored');
+        }
+        this.failingSince = null;
+        this.unreachableReported = false;
+        this.lastError = null;
+        this.currentIntervalMs = this.intervalMs;
+        this.setState('info.connection', true, true);
+    }
+
+    /**
+     * Handle a failed update: back off, and after an hour mark the connection lost.
+     *
+     * @param {Error} err - Error
+     */
+    updateFailed(err) {
+        if (err instanceof lib.SyrConnectAuthError) {
+            this.log.error(
+                `Login refused: ${err.message}. The username and the password must be checked in the configuration.`,
+            );
             this.setState('info.connection', false, true);
-            this.updateInterval && this.clearInterval(this.updateInterval);
-            this.refreshTokenInterval && this.clearInterval(this.refreshTokenInterval);
-            callback();
-        } catch (e) {
-            this.log.error(e);
-            callback();
+            this.stopped = true;
+            return;
+        }
+        this.failingSince ??= Date.now();
+        this.currentIntervalMs = Math.min(this.currentIntervalMs * 2, BACKOFF_MAXIMUM_MS);
+        if (Date.now() - this.failingSince >= UNREACHABLE_TIMEOUT_MS) {
+            if (!this.unreachableReported) {
+                const hint = lib.isNetworkError(err)
+                    ? ' The network and the name resolution (DNS) must be checked.'
+                    : '';
+                this.log.error(
+                    `${this.config.connectionType === 'local' ? 'The device' : 'The SYR Connect cloud'} has not been reachable for over an hour: ${err.message}.${hint}`,
+                );
+                this.unreachableReported = true;
+            }
+            this.setState('info.connection', false, true);
+            for (const device of this.devices.values()) {
+                this.setStateChanged(`${device.id}.info.unreach`, true, true);
+            }
+            return;
+        }
+        this.logError(`Update failed, the states keep their values: ${err.message}`);
+    }
+
+    /**
+     * Log an error as warning the first time and at debug level while it repeats.
+     *
+     * @param {string} message - Message
+     */
+    logError(message) {
+        if (message === this.lastError) {
+            this.log.debug(message);
+        } else {
+            this.log.warn(message);
+            this.lastError = message;
         }
     }
 
     /**
-     * Is called if a subscribed state changes
+     * Create or update a device or channel object.
      *
-     * @param {string} id ID of the state
-     * @param {ioBroker.State | null | undefined} state New state, null or undefined if the state was deleted
+     * @param {string} id - Id
+     * @param {'device' | 'channel'} type - Type
+     * @param {ioBroker.StringOrTranslated} name - Name
+     * @param {Record<string, unknown>} [native] - Native part
      */
-    async onStateChange(id, state) {
-        if (state) {
-            if (!state.ack) {
-                const projectId = id.split('.')[2];
-                const deviceId = id.split('.')[3];
-                let command = id.split('.')[5];
-                if (id.split('.')[4] !== 'remote') {
-                    const length = id.split('.').length;
-                    command = id.split('.')[length - 1];
-                    // json2iob stores a value with further attributes (e.g. the timestamp dt of getALA, or getUL on the
-                    // Safe-T+) as the channel <key> with the states n, v and dt. Writing <key>.v must send set<key>, not "v".
-                    if (command === 'v') {
-                        command = id.split('.')[length - 2];
-                    }
-                }
+    async writeObject(id, type, name, native = {}) {
+        const key = JSON.stringify({ type, name, native });
+        if (this.objectCache.get(id) === key) {
+            return;
+        }
+        await this.extendObjectAsync(id, { type, common: { name }, native });
+        this.objectCache.set(id, key);
+    }
 
-                if (command === 'Refresh') {
-                    this.updateDevices();
-                    return;
-                }
-                // getWHU is stored as unit (see convertDeviceValues()), but the device takes the code of the unit, and the
-                // codes differ per device family. Writing a unit (e.g. °fH) sends its code; a code written directly is sent
-                // unchanged.
-                if (command === 'getWHU') {
-                    const whuUnitTable = this.getWhuUnitTable(deviceId);
-                    const writtenUnit = state.val;
-                    const code =
-                        whuUnitTable &&
-                        Object.keys(whuUnitTable.units).find(key => whuUnitTable.units[key] === writtenUnit);
-                    if (code !== undefined) {
-                        state = { ...state, val: Number(code) };
-                    }
-                }
+    /**
+     * Create or update a state object and set its value; undefined keeps the value.
+     *
+     * The common part is replaced only when it changed, so its states can shrink; custom settings (history) stay.
+     *
+     * @param {string} id - Id
+     * @param {Record<string, any>} common - Common part
+     * @param {unknown} value - Value
+     */
+    async writeState(id, common, value) {
+        const key = JSON.stringify(common);
+        if (this.objectCache.get(id) !== key) {
+            const existing = await this.getObjectAsync(id);
+            /** @type {Record<string, any>} */
+            const merged = { ...common };
+            if (existing?.common?.custom) {
+                merged.custom = existing.common.custom;
+            }
+            const sameAsBefore =
+                existing && JSON.stringify(stripCustom(existing.common)) === JSON.stringify(stripCustom(merged));
+            if (!sameAsBefore) {
+                await this.setObjectAsync(id, {
+                    type: 'state',
+                    common: /** @type {ioBroker.StateCommon} */ (merged),
+                    native: existing?.native ?? {},
+                });
+            }
+            this.objectCache.set(id, key);
+        }
+        if (value !== undefined && common.read !== false) {
+            await this.setStateChangedAsync(id, /** @type {ioBroker.StateValue} */ (value), true);
+        }
+    }
 
-                let value = state.val;
-                if (state.val === true || state.val === false) {
-                    value = state.val ? 1 : 0;
-                }
-                // The value is put into an XML attribute of the request, see escapeXml()
-                value = this.escapeXml(value);
-
-                command = command.replace('get', 'set');
-
-                // Regenerate now (remote.setSIR) is a boolean button. The generic conversion above would send true as
-                // setSIR 1, but setSIR 0 starts a regeneration and 1 stops it (LEX Plus); false would even start one. So false
-                // sends nothing, and true sends the command of buildRegenerateCommand(), which depends on the device.
-                if (id.split('.')[4] === 'remote' && command === 'setSIR') {
-                    if (!state.val) {
-                        return;
-                    }
-                    const regenerateCommand = await this.buildRegenerateCommand(projectId, deviceId);
-                    command = regenerateCommand.command;
-                    value = regenerateCommand.value;
-                }
-
-                let commands = `<c n="${command}" v="${value}" />`;
-
-                // The valve takes the format the device reports in getAB: newer devices (SafeTech+, Trio, MultiController)
-                // report true/false (true = closed), older ones 1/2 (1 = open, 2 = closed). The generic conversion above would
-                // send true/false as 1/0.
-                if (command === 'setAB' && typeof state.val === 'boolean') {
-                    value = state.val ? 'true' : 'false';
-                    commands = `<c n="${command}" v="${value}" />`;
-                }
-                // Opening the valve with an active alarm needs the alarm acknowledged first, in the same request. Opening is
-                // false on newer devices and 1 on older ones; closing must not acknowledge an alarm.
-                if (command === 'setAB' && (value === 'false' || String(value) === '1')) {
-                    const alarmClearCmd = await this.buildAlarmClearCommand(projectId, deviceId);
-                    if (alarmClearCmd) {
-                        commands = alarmClearCmd + commands;
-                        this.log.info('Alarm active - sending alarm clear before opening valve');
-                    }
-                }
-
-                this.log.debug(`Send command: ${command} with value: ${value}`);
-                await this.sendRequest(
-                    `https://${this.backend.host}/WebServices/SyrControlWebServiceTest2.asmx/SetDeviceCollectionStatus`,
-                    `<col><dcl dclg="${deviceId}" fref="1">${commands}</dcl></col>`,
-                )
-                    .then(async res => {
-                        this.log.debug(JSON.stringify(res.data));
-
-                        const convertedJson = convert.xml2json(res.data, {
-                            compact: true,
-                            spaces: 2,
-                            nativeTypeAttributes: true,
-                        });
-                        this.log.debug(convertedJson);
-                        const jsonParsed = JSON.parse(convertedJson);
-                        if (jsonParsed.sc.msg) {
-                            this.log.error(JSON.stringify(jsonParsed.sc.msg));
-                            return;
-                        }
-                        if (this.isBrokenResponse(jsonParsed.sc)) {
-                            this.log.debug(`Ignoring broken status response of device ${deviceId}`);
-                            return;
-                        }
-                        delete jsonParsed.cs;
-                        delete jsonParsed.sc.cs;
-                        this.replaceAttributesTagWithChildren(jsonParsed.sc);
-                        const deviceUnits = this.convertDeviceValues(deviceId, jsonParsed.sc);
-                        this.json2iob.parse(`${projectId}.${deviceId}.status`, jsonParsed.sc, {
-                            preferedArrayName: 'n',
-                            channelName: 'Status',
-                            write: true,
-                            descriptions: description,
-                            units: { ...units, ...deviceUnits },
-                        });
-                    })
-                    .catch(error => {
-                        this.log.error(`Failed to set command: ${command}`);
-                        this.log.error(error);
-                        error.response && this.log.error(JSON.stringify(error.response.data));
-                    });
+    /**
+     * Send the commands of a written state to the device.
+     *
+     * @param {string} fullId - Id of the state
+     * @param {ioBroker.State | null | undefined} state - State
+     */
+    async onStateChange(fullId, state) {
+        if (!state || state.ack || !this.api) {
+            return;
+        }
+        const id = fullId.slice(this.namespace.length + 1);
+        const [deviceId, ...rest] = id.split('.');
+        const device = this.devices.get(deviceId);
+        const datapoint = device?.datapoints.get(rest.join('.'));
+        if (!device || !datapoint?.write) {
+            this.log.warn(`${id} cannot be written now: the device has not been read yet`);
+            return;
+        }
+        try {
+            const commands = datapoint.write(state.val);
+            this.log.info(
+                `${device.name}: ${commands.map(([command, value]) => `${command}=${String(value)}`).join(', ')}`,
+            );
+            if (this.api instanceof lib.SyrConnectJsonApi) {
+                await this.api.setDeviceStatus(commands);
+            } else {
+                await this.api.setDeviceStatus(device.serialNumber, commands);
+            }
+            // The cloud sends no confirmation: a value is shown until the next update shows what the device took
+            await this.setStateAsync(id, state.val, true);
+            if (datapoint.common.role === 'switch.enable') {
+                // A switch shows within seconds whether the device took the value
+                this.setTimeout(() => this.poll(), REFRESH_AFTER_SWITCH_MS);
+            }
+        } catch (err) {
+            if (err instanceof WriteRefused) {
+                this.log.warn(`${device.name}: ${err.message}`);
+            } else {
+                this.log.error(`${device.name}: ${id} could not be set: ${err.message}`);
+            }
+            // Show the value of the device again
+            if (datapoint.value !== undefined && datapoint.common.read !== false) {
+                await this.setStateAsync(id, /** @type {ioBroker.StateValue} */ (datapoint.value), true);
             }
         }
     }
 
     /**
-     * Returns the command that starts a regeneration immediately.
-     * - NeoSoft family (see dmSirDeviceKinds): dmSIR "true", the cloud does not take setSIR for them
-     * - Devices that report getSIR as true/false: setSIR "true", the device takes the format it reports
-     * - All others: setSIR 0
-     * The cloud keeps 0 as pending value (s) while the device rinses, and the device reports 1 again when it
-     * regenerates (getRG1-3); a regeneration cannot be started again during both phases.
+     * Stop polling.
      *
-     * @param projectId Project ID
-     * @param deviceId Device ID
+     * @param {() => void} callback - Called when done
      */
-    async buildRegenerateCommand(projectId, deviceId) {
-        const device = this.deviceArray.find(d => d.id === deviceId);
-        const dk = device ? device.dk : 0;
-        // Device kinds (dk) of the NeoSoft family (NeoSoft 2500/5000 and Lock, Sanibel Softwater, concept, Optima,
-        // DITECH, TAKE, Conel Clear Pro Soft); the cloud takes dmSIR for them instead of setSIR
-        const dmSirDeviceKinds = [
-            1200, 1206, 1207, 1208, 1209, 1210, 1211, 1212, 1213, 1214, 1215, 1216, 1217, 1218, 1219, 1220, 1221, 1222,
-        ];
-        if (dmSirDeviceKinds.includes(dk)) {
-            return { command: 'dmSIR', value: 'true' };
+    onUnload(callback) {
+        try {
+            this.stopped = true;
+            if (this.pollTimer) {
+                this.clearTimeout(this.pollTimer);
+            }
+            callback();
+        } catch {
+            callback();
         }
-        const sirState = await this.getStatusState(projectId, deviceId, 'getSIR');
-        if (sirState && String(sirState.val).trim().toLowerCase() === 'false') {
-            return { command: 'setSIR', value: 'true' };
-        }
-        return { command: 'setSIR', value: 0 };
-    }
-
-    /**
-     * Returns the state of a status value of a device.
-     * The values are in <c n="<key>" v="..."> below <dvs><d> of the status answer. json2iob stores a value without
-     * further attributes as status.dvs.d.c.<key>, and a value with further attributes (e.g. the timestamp dt that
-     * getALA and getALM always have) as the channel status.dvs.d.<key> with the state v. A value can change between
-     * both when an attribute comes or goes, so both are read and the newer one is returned.
-     *
-     * @param projectId Project ID
-     * @param deviceId Device ID
-     * @param key Status key, e.g. getSIR
-     */
-    async getStatusState(projectId, deviceId, key) {
-        const basePath = `${this.namespace}.${projectId}.${deviceId}.status.dvs.d`;
-        const plainState = await this.getStateAsync(`${basePath}.c.${key}`);
-        const attributeState = await this.getStateAsync(`${basePath}.${key}.v`);
-        if (plainState && attributeState) {
-            return plainState.ts >= attributeState.ts ? plainState : attributeState;
-        }
-        return plainState || attributeState;
-    }
-
-    async buildAlarmClearCommand(projectId, deviceId) {
-        const device = this.deviceArray.find(d => d.id === deviceId);
-        const dk = device ? device.dk : 0;
-
-        const useAlmField = dk === 40 || dk === 80;
-        const fieldName = useAlmField ? 'ALM' : 'ALA';
-
-        const alarmState = await this.getStatusState(projectId, deviceId, `get${fieldName}`);
-        if (!alarmState || !alarmState.val) {
-            return null;
-        }
-        const alarmValue = String(alarmState.val).trim().toLowerCase();
-        // Values of getALA/getALM that mean no alarm: FF after a reset, 255 is the same as a decimal number, A0x0000 on
-        // the SafeFloor. xml-js turns numbers into numbers ("00" becomes 0).
-        const noAlarmValues = ['', '0', '00', 'ff', 'a0x0000', '255'];
-        if (noAlarmValues.includes(alarmValue)) {
-            return null;
-        }
-
-        const useSetMethod = dk >= 1100;
-        if (useSetMethod) {
-            this.log.debug(`Device dk=${dk}, using set${fieldName} v="FF"`);
-            return `<c n="set${fieldName}" v="FF" />`;
-        }
-        this.log.debug(`Device dk=${dk}, using clr${fieldName}`);
-        return `<c n="clr${fieldName}" v="" />`;
     }
 }
 
+/**
+ * Return a common part without its custom settings.
+ *
+ * @param {Record<string, any>} common - Common part
+ * @returns {Record<string, any>} The common part
+ */
+function stripCustom(common) {
+    const { custom: _custom, ...rest } = common;
+    return rest;
+}
+
 if (require.main !== module) {
-    // Export the constructor in compact mode
-    /**
-     * @param [options] Options of the adapter, passed on to utils.Adapter
-     */
-    module.exports = options => new Syrconnectapp(options);
+    /** @param {Partial<utils.AdapterOptions>} [options] - Options */
+    module.exports = options => new SyrConnectApp(options);
 } else {
-    // otherwise start the instance directly
-    new Syrconnectapp();
+    new SyrConnectApp();
 }

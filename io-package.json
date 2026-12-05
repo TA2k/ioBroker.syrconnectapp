@@ -130,10 +130,13 @@
     "password"
   ],
   "native": {
-    "backend": "syr",
+    "connectionType": "cloud",
+    "service": "de.consoft.syr.connect",
     "username": "",
     "password": "",
-    "interval": 20
+    "host": "",
+    "model": "",
+    "interval": 60
   },
   "objects": [],
   "instanceObjects": [

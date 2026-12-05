@@ -34,7 +34,6 @@
         "**/*.d.ts"
     ],
     "exclude": [
-        "node_modules/**",
-        "widgets/**"
+        "node_modules/**"
     ]
 }

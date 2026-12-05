@@ -5,7 +5,12 @@ import globals from 'globals';
 export default [
     ...config,
     {
-        ignores: ['build/**', 'admin/words.js'],
+        // Plain JavaScript checked by tsc (checkJs): the JSDoc types (@typedef, @type) are the type system
+        files: ['**/*.js'],
+        rules: {
+            'jsdoc/check-tag-names': ['warn', { typed: false }],
+            'jsdoc/reject-any-type': 'off',
+        },
     },
     {
         // The tests run with mocha (describe, it)
