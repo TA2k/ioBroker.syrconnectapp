@@ -1,6 +1,12 @@
 {
-    "App Password": "Hasło do aplikacji",
-    "App Username": "Nazwa użytkownika aplikacji",
-    "Backend / App": "Backend / aplikacja",
-    "Update interval (in minutes)": "Interwał aktualizacji (w minutach)"
+    "App": "Aplikacja",
+    "Cloud (app account)": "Chmura (konto aplikacji)",
+    "Cloud: at least 60 seconds. Local network: at least 10 seconds.": "Chmura: co najmniej 60 sekund. Sieć lokalna: co najmniej 10 sekund.",
+    "Connection": "Połączenie",
+    "IP address or host name of the device": "Adres IP lub nazwa hosta urządzenia",
+    "Local network (device)": "Sieć lokalna (urządzenie)",
+    "Model of the device": "Model urządzenia",
+    "Password of the app": "Hasło aplikacji",
+    "Update interval (in seconds)": "Interwał aktualizacji (w sekundach)",
+    "Username of the app": "Nazwa użytkownika aplikacji"
 }

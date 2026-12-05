@@ -1,83 +1,368 @@
 {
-  "type": "panel",
-  "i18n": true,
-  "items": {
-    "backend": {
-      "type": "select",
-      "newLine": true,
-      "xs": 12,
-      "sm": 12,
-      "md": 6,
-      "lg": 3,
-      "xl": 3,
-      "options": [
-        {
-          "value": "syr",
-          "label": "SYR Connect (syrconnect.de)"
+    "type": "panel",
+    "i18n": true,
+    "items": {
+        "connectionType": {
+            "type": "select",
+            "label": "Connection",
+            "options": [
+                {
+                    "label": "Cloud (app account)",
+                    "value": "cloud"
+                },
+                {
+                    "label": "Local network (device)",
+                    "value": "local"
+                }
+            ],
+            "newLine": true,
+            "xs": 12,
+            "sm": 12,
+            "md": 6,
+            "lg": 4,
+            "xl": 4
         },
-        {
-          "value": "conel",
-          "label": "Conel CLEAR PRO (api.conelclearpro.de)"
+        "service": {
+            "type": "select",
+            "label": "App",
+            "options": [
+                {
+                    "label": "SYR Connect",
+                    "value": "de.consoft.syr.connect"
+                },
+                {
+                    "label": "CONEL CLEAR PRO",
+                    "value": "de.consoft.gc.conel.connect"
+                },
+                {
+                    "label": "Sanibel comfort CONNECT",
+                    "value": "de.consoft.gsh.comfort.connect"
+                },
+                {
+                    "label": "concept CONNECT",
+                    "value": "de.consoft.isg.concept.connect"
+                },
+                {
+                    "label": "DITECH Haustechnik",
+                    "value": "de.consoft.sanitaerunion.ditech.connect"
+                },
+                {
+                    "label": "Optima CONNECT",
+                    "value": "de.consoft.isg.optima.connect"
+                },
+                {
+                    "label": "RWC MultiSafe",
+                    "value": "de.consoft.rwc.connect"
+                },
+                {
+                    "label": "POLYGONVATRO Connect",
+                    "value": "de.consoft.polygonvatro.connect"
+                }
+            ],
+            "hidden": "data.connectionType !== 'cloud'",
+            "newLine": true,
+            "xs": 12,
+            "sm": 12,
+            "md": 6,
+            "lg": 4,
+            "xl": 4
         },
-        {
-          "value": "comfort",
-          "label": "Sanibel comfort CONNECT (syrconnect.de)"
+        "username": {
+            "type": "text",
+            "label": "Username of the app",
+            "hidden": "data.connectionType !== 'cloud'",
+            "newLine": true,
+            "xs": 12,
+            "sm": 12,
+            "md": 6,
+            "lg": 4,
+            "xl": 4
         },
-        {
-          "value": "concept",
-          "label": "concept CONNECT (syrconnect.de)"
+        "password": {
+            "type": "password",
+            "label": "Password of the app",
+            "repeat": false,
+            "visible": true,
+            "hidden": "data.connectionType !== 'cloud'",
+            "newLine": true,
+            "xs": 12,
+            "sm": 12,
+            "md": 6,
+            "lg": 4,
+            "xl": 4
         },
-        {
-          "value": "ditech",
-          "label": "DITECH Haustechnik (syrconnect.de)"
+        "host": {
+            "type": "text",
+            "label": "IP address or host name of the device",
+            "hidden": "data.connectionType !== 'local'",
+            "newLine": true,
+            "xs": 12,
+            "sm": 12,
+            "md": 6,
+            "lg": 4,
+            "xl": 4
         },
-        {
-          "value": "optima",
-          "label": "Optima CONNECT (syrconnect.de)"
+        "model": {
+            "type": "select",
+            "label": "Model of the device",
+            "options": [
+                {
+                    "label": "concept 200 Dual Water Softener",
+                    "value": "concept200duo"
+                },
+                {
+                    "label": "concept 200 Replacement Filter",
+                    "value": "concept200replacementfilter"
+                },
+                {
+                    "label": "concept 300 Automatic Backwash RSA",
+                    "value": "conceptbackwash"
+                },
+                {
+                    "label": "concept 300 Connection Module Plus",
+                    "value": "conceptconnectioncentre"
+                },
+                {
+                    "label": "concept 300 Leak Protection",
+                    "value": "conceptleakprotect"
+                },
+                {
+                    "label": "concept 300 Trio Filter with Leak Protection",
+                    "value": "concepttriolock"
+                },
+                {
+                    "label": "concept Dual Water Softener",
+                    "value": "conceptduo"
+                },
+                {
+                    "label": "concept Single Water Softener",
+                    "value": "conceptsingle"
+                },
+                {
+                    "label": "CONEL CLEAR PRO FILL",
+                    "value": "conelclearproconnectioncentre"
+                },
+                {
+                    "label": "CONEL CLEAR PRO FILL All-in-One",
+                    "value": "conelclearprofill"
+                },
+                {
+                    "label": "CONEL CLEAR PRO MULTICONTROL-KIT",
+                    "value": "conelclearprobackwash"
+                },
+                {
+                    "label": "CONEL CLEAR PRO RETROFIT LEAKAGE PROTECTION",
+                    "value": "conelclearproleakprotection"
+                },
+                {
+                    "label": "CONEL CLEAR PRO SOFT",
+                    "value": "conelclearprosoft"
+                },
+                {
+                    "label": "CONEL CLEAR PRO SOFT TWIN",
+                    "value": "conelclearprosofttwin"
+                },
+                {
+                    "label": "DITECH Automatic Backwash HWS/RF",
+                    "value": "ditechbackwash"
+                },
+                {
+                    "label": "DITECH Backwash Filter Protect",
+                    "value": "ditechbackwashfilter"
+                },
+                {
+                    "label": "DITECH Connection Module Plus",
+                    "value": "ditechconnectioncentre"
+                },
+                {
+                    "label": "DITECH Dual Water Softener",
+                    "value": "ditechduo"
+                },
+                {
+                    "label": "DITECH Leak Protection",
+                    "value": "ditechleakprotect"
+                },
+                {
+                    "label": "DITECH Single Water Softener",
+                    "value": "ditechsingle"
+                },
+                {
+                    "label": "Hansgrohe Pontos Base",
+                    "value": "pontosbase"
+                },
+                {
+                    "label": "Optima Dual Water Softener",
+                    "value": "optimaduo"
+                },
+                {
+                    "label": "Optima Single Water Softener",
+                    "value": "optimasingle"
+                },
+                {
+                    "label": "Optima T Replacement Filter",
+                    "value": "optimatreplacementfilter"
+                },
+                {
+                    "label": "Optima T2 Automatic Backwash RSA",
+                    "value": "optimabackwash"
+                },
+                {
+                    "label": "Optima T2 Connection Module Plus",
+                    "value": "optimaconnectioncentre"
+                },
+                {
+                    "label": "Optima T2 Dual Water Softener",
+                    "value": "optimat2duo"
+                },
+                {
+                    "label": "Optima T2 Leak Protection",
+                    "value": "optimaleakprotect"
+                },
+                {
+                    "label": "Optima T2 Leak Protection and Backwash Filter TRIO",
+                    "value": "optimatriolock"
+                },
+                {
+                    "label": "Reliance Valves MultiSafe Leak Detector Control Valve",
+                    "value": "safetechrwc"
+                },
+                {
+                    "label": "SYR AC 3200 Connect",
+                    "value": "syrac3200connect"
+                },
+                {
+                    "label": "SYR AC All-in-One 3228 Connect",
+                    "value": "syrac3228connect"
+                },
+                {
+                    "label": "SYR All-in-One+",
+                    "value": "allinoneplus"
+                },
+                {
+                    "label": "SYR Dosing Pump",
+                    "value": "dosingpump"
+                },
+                {
+                    "label": "SYR HygBox",
+                    "value": "hygbox"
+                },
+                {
+                    "label": "SYR NeoSoft 2500 Connect",
+                    "value": "neosoft2500"
+                },
+                {
+                    "label": "SYR NeoSoft 5000 Connect",
+                    "value": "neosoft5000"
+                },
+                {
+                    "label": "SYR NeoSoft Lock Connect I",
+                    "value": "neosoftlock1"
+                },
+                {
+                    "label": "SYR NeoSoft Lock Connect II",
+                    "value": "neosoftlock2"
+                },
+                {
+                    "label": "SYR RSA Connect",
+                    "value": "syrrsaconnect"
+                },
+                {
+                    "label": "SYR SafeTech Connect",
+                    "value": "safetech"
+                },
+                {
+                    "label": "SYR SafeTech Lock Connect",
+                    "value": "syrsafetechlockconnect"
+                },
+                {
+                    "label": "SYR SafeTech Plus Connect",
+                    "value": "safetechplus"
+                },
+                {
+                    "label": "SYR SafeTech V3 Connect",
+                    "value": "safetechv3"
+                },
+                {
+                    "label": "SYR SafeTech V4 Connect",
+                    "value": "safetechv4"
+                },
+                {
+                    "label": "SYR TRIO Lock Connect",
+                    "value": "syrtriolockconnect"
+                },
+                {
+                    "label": "SYR Trio DFR/LS Connect",
+                    "value": "trio"
+                },
+                {
+                    "label": "SYR Trio LS Connect",
+                    "value": "triols"
+                },
+                {
+                    "label": "Sanibel comfort-Automatic Backwash System RSA A25",
+                    "value": "sanibelrsa"
+                },
+                {
+                    "label": "Sanibel comfort-Connection Module Plus Connect",
+                    "value": "sanibelconnectioncentre"
+                },
+                {
+                    "label": "Sanibel comfort-Leak Protection Module A25",
+                    "value": "sanibelleakprotect"
+                },
+                {
+                    "label": "Sanibel comfort-Softwater DUO A25",
+                    "value": "sanibelsoftwaterduo"
+                },
+                {
+                    "label": "Sanibel comfort-Softwater UNO A25",
+                    "value": "sanibelsoftwateruno"
+                },
+                {
+                    "label": "TAKE Automatic Backwash for HWS/RF",
+                    "value": "takebackwash"
+                },
+                {
+                    "label": "TAKE Backwash Filter with Pressure Reducer and Leak Protection",
+                    "value": "takebackwashfilter"
+                },
+                {
+                    "label": "TAKE Connection Module Plus",
+                    "value": "takeconnectioncentre"
+                },
+                {
+                    "label": "TAKE Leak Protection",
+                    "value": "takeleakprotect"
+                },
+                {
+                    "label": "TAKE Dual Water Softener",
+                    "value": "takeduo"
+                },
+                {
+                    "label": "TAKE Single Water Softener",
+                    "value": "takesingle"
+                }
+            ],
+            "hidden": "data.connectionType !== 'local'",
+            "newLine": true,
+            "xs": 12,
+            "sm": 12,
+            "md": 6,
+            "lg": 4,
+            "xl": 4
         },
-        {
-          "value": "rwc",
-          "label": "RWC MultiSafe (rwcmultisafe.com)"
-        },
-        {
-          "value": "polygonvatro",
-          "label": "POLYGONVATRO Connect (polygonvatro-connect.de)"
+        "interval": {
+            "type": "number",
+            "label": "Update interval (in seconds)",
+            "help": "Cloud: at least 60 seconds. Local network: at least 10 seconds.",
+            "min": 10,
+            "max": 600,
+            "newLine": true,
+            "xs": 12,
+            "sm": 12,
+            "md": 6,
+            "lg": 4,
+            "xl": 4
         }
-      ],
-      "label": "Backend / App"
-    },
-    "username": {
-      "type": "text",
-      "label": "App Username",
-      "newLine": true,
-      "xs": 12,
-      "sm": 12,
-      "md": 6,
-      "lg": 3,
-      "xl": 3
-    },
-    "password": {
-      "type": "password",
-      "repeat": false,
-      "visible": true,
-      "newLine": true,
-      "xs": 12,
-      "sm": 12,
-      "md": 6,
-      "lg": 3,
-      "xl": 3,
-      "label": "App Password"
-    },
-    "interval": {
-      "type": "number",
-      "newLine": true,
-      "min": 1,
-      "xs": 12,
-      "sm": 12,
-      "md": 6,
-      "lg": 3,
-      "xl": 3,
-      "label": "Update interval (in minutes)"
     }
-  }
 }

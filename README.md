@@ -14,34 +14,77 @@
 
 ## syrconnectapp adapter for ioBroker
 
-Adapter for SYR Connect App. The adapter can fetch all information/statistics and can control all configuration of the syr connect device.
+Adapter for the water softeners, filters and leak protection devices of SYR and its partner brands (CONEL, Sanibel, concept, DITECH, Optima, TAKE, Hansgrohe, RWC, POLYGONVATRO). It reads the values of the devices and writes their settings, either through the cloud of the app or directly over the local network.
 
-Current Values:
-syrconnectapp.0.project.deviceid.status
+German documentation: [docs/de/README.md](docs/de/README.md)
 
-**Login:**
+### Connections
 
-Enter SYR Connect App Login information
+| Connection | Devices | Settings |
+| ------ | ------ | ------ |
+| Cloud (app account) | All devices of the account, in all projects | App, username and password of the app |
+| Local network (device) | One device, through its local JSON API (port 5333) | IP address or host name, model |
 
-**Control**
+The cloud supports the apps SYR Connect, CONEL CLEAR PRO, Sanibel comfort CONNECT, concept CONNECT, DITECH Haustechnik, Optima CONNECT, RWC MultiSafe and POLYGONVATRO Connect. Every app has its own accounts: the app the account was created in must be selected.
 
-syconnect.0.project.deviceid.remote
+The local network needs no account and answers faster. It is available for the devices with a local JSON API (SafeTech, SafeTech+, Trio, NeoSoft, All-in-One+, CONEL CLEAR PRO, Pontos Base and their partner models). The model of the device must be selected, as the local API does not report it reliably.
 
-set to true for the commands
+The update interval is at least 60 seconds for the cloud and at least 10 seconds for the local network.
 
-and
+### Devices
 
-syrconnect.0.project.deviceId.status.dvs.d.c.
+The model of every device is detected from its device kind and its values. Each model only gets the states it really has, with unit, role and translated names. Supported are, among others:
 
-#### Examples:
+- Leak protection: SafeTech, SafeTech+, SafeTech V3/V4, Safe-T+, Trio DFR/LS, TRIO Lock, SafeFloor, Pontos Base and the partner models
+- Water softeners: NeoSoft 2500/5000, NeoSoft Lock, LEX family (LEX, i-LEX, LEXplus 10/10 S/10 SL), AC 3200, AC All-in-One 3228, All-in-One+ and the partner models
+- Filters and MultiController: RSA, backwash filters, Connection Module Plus, dosing pump, HygBox, hygiene modules
 
-syrconnectapp.0.XXXXX.XXXXX.status.dvs.d.c.getAB
+A device whose model is unknown gets no states; a warning in the log names its device kind. Please report this line in an issue.
 
-set to 2 to close the valve
+### Objects
 
-syrconnectapp.0.XXXXX.XXXXX.status.dvs.d.c.getPRF
+Each device is a device object named by its serial number, with these channels:
 
-to set the profile to absence or present
+| Channel | Content |
+| ------ | ------ |
+| `info` | `unreach` (`true` = not reachable), `model`, `manufacturer`, `serialNumber` |
+| `status` | Measured values, states and technical values (flow, pressure, volume, salt, alarm, firmware, network, counters, flags, ...) |
+| `settings` | Writable settings: selects (`common.states` lists the options) and switches |
+| `remote` | Buttons (regeneration, microleakage test, reset of alarm, notification and warning, firmware update) and the shut-off valve `getAB` (`true` = closed) |
+| `statistic` | SafeFloor through the cloud only, fetched every 12 hours: for each series (`getCEL` temperature, `getHMD` humidity) minimum, maximum and average (`<key>_min`, `<key>_max`, `<key>_avg`) and the measurements as JSON (`<key>_measurements`, `[{"ts": <ms>, "val": <value>}, ...]`) |
+
+Settings and remote controls are written with `ack=false`. The adapter checks the value before it is sent: an option the device does not offer, a regeneration while one is running or a reset without an active alarm is refused with a warning in the log. A written value is confirmed (`ack=true`) when the device has taken the command; switches are read again right after the write.
+
+A failed update keeps the last values. When the connection fails for more than one hour, `info.connection` becomes `false`, `info.unreach` of every device becomes `true` and an error is logged once.
+
+### Upgrade from version 1
+
+Version 2 is a new adapter. The object tree is different, and the objects of version 1 are deleted at the first start. Scripts, visualizations and history settings must be adapted to the new states. The settings (app, username, password, interval) are taken over.
+
+## Development
+
+The device knowledge of the adapter (models and their detection, device profiles, value descriptions, alarm, notification and warning codes, values of the settings, translations) comes from the Home Assistant integration [syr_connect](https://github.com/alexhass/syr_connect), which keeps it in its library aiosyrconnect. Its script `scripts/export_iobroker_data.py` writes it into these files of the adapter:
+
+- `lib/syrconnect/data/protocol.json`
+- `lib/syrconnect/data/signatures.json`
+- `lib/data/datapoints.json`
+- `lib/data/profiles.json`
+- `lib/data/i18n.json`
+- the options of the app and model selection in `admin/jsonConfig.json`
+
+These files are not edited by hand: a new model, code or text is added in syr_connect and exported again. The code that reads the data (`lib/syrconnect/*.js`, `lib/datapoints.js`) is a port of the Python code and is changed by hand.
+
+To export the data:
+
+1. Check out syr_connect next to this repository and set up its virtual environment (Python 3.14 with Home Assistant, `pip install -r requirements-dev.txt`).
+2. Run `python scripts/export_iobroker_data.py ../ioBroker.syrconnectapp` in the syr_connect checkout.
+3. Run `npm test`, `npm run lint` and `npm run check` in this repository and commit the changed files together with the code that needs them.
+
+The script, its requirements and the sources of every written file are described in [scripts/export_iobroker_data.md](https://github.com/alexhass/syr_connect/blob/main/scripts/export_iobroker_data.md).
+
+## Disclaimer
+
+SYR, the SYR logo and the names and logos of the partner brands (CONEL, Sanibel, concept, DITECH, Optima, TAKE, Hansgrohe, RWC, POLYGONVATRO) are trademarks of their respective owners. This adapter is not affiliated with, endorsed or supported by any of them; the trademarks are only used to name the supported devices and apps.
 
 ## Changelog
 
@@ -51,29 +94,20 @@ to set the profile to absence or present
 -->
 ### **WORK IN PROGRESS**
 
-- (BREAKING) Node.js 22 or newer and admin 7.6.20 or newer are required
-- (BREAKING) Values are converted to the same unit for every device. Existing scripts, charts and history may need an update:
-  - getFLO in l/h: the LEX family (LEX, L10-L100, i-LEX, LEXplus10/10S/10SL) reported l/min, the value is now 60 times higher
-  - getPRS in bar instead of 1/10 bar, the value is now 10 times lower
-  - getCYT in minutes instead of mm:ss on the LEX family
-  - getWHU shows the unit of the water hardness (e.g. °dH) instead of its code, and getIWH and getOWH get this unit; on the NeoSoft in mmol/l they are now 10 times lower (it reports tenths)
-  - getLAR of the LEXplus is the real UTC time (it reported its local time)
-- Add backends Sanibel comfort CONNECT, concept CONNECT, DITECH Haustechnik, Optima CONNECT, RWC MultiSafe and POLYGONVATRO Connect
-- Use the AES key and IV of the selected backend to decrypt the login response (RWC MultiSafe and POLYGONVATRO use their own)
-- Fix: log in again when the cloud rejects or expires the session token, instead of staying without data until the weekly login; a command is repeated after the new login
-- Fix: log in again at the next poll if the login failed at startup
-- Fix: requests time out after 30 seconds instead of blocking the adapter
-- Fix: devices are no longer added twice (and polled twice) after every login
-- Fix: Regenerate now sends the right command for each device (setSIR 0, setSIR true or dmSIR for the NeoSoft family); writing false no longer starts a regeneration
-- Fix: the valve takes true/false on SafeTech+, Trio and MultiController, and an active alarm is acknowledged when the valve is opened (it was never found before)
-- Fix: values that the device has not applied yet (s) are shown right away, without an extra channel with stale values
-- Fix: broken status answers of the cloud (only getSRN, getALA, getNOT and getWRN) are ignored, so the states no longer flap
-- Fix: writing a value with a timestamp (`<key>.v`) sends the set command of the key
-- Fix: username, password and command values with &, <, > or quotes work
-- Fix: the login sends the real UTC offset of the time zone instead of always 01:00:00
-- Fix: correct units and descriptions of several status values
-- The adapter names itself in the User-Agent instead of imitating the iOS app
-- Simplify the checksum calculation; update dependencies and the GitHub workflows (issues of the repository checker)
+- (alexhass) BREAKING: New object tree: one device object per device with the channels `info`, `status`, `settings` and `remote`; the states of version 1 are deleted
+- (alexhass) BREAKING: Only the values with a known meaning become states, with unit, role and names in all languages; there are no raw `dvs.d.c` states any more, and the `remote` channel only holds the commands the model supports
+- (alexhass) BREAKING: The update interval is set in seconds (at least 60 for the cloud); the interval in minutes of version 1 is converted
+- (alexhass) BREAKING: Values are converted to the same unit for every device (flow in l/h, pressure in bar, water hardness in the unit of the device, salt supply in days)
+- (alexhass) BREAKING: Node.js 22 or newer and admin 7.6.20 or newer are required
+- (alexhass) Add the local network (JSON API of the device) as second connection
+- (alexhass) After a change of the connection or the local device, the objects of the devices that are no longer reported are removed
+- (alexhass) Add the apps Sanibel comfort CONNECT, concept CONNECT, DITECH Haustechnik, Optima CONNECT, RWC MultiSafe and POLYGONVATRO Connect
+- (alexhass) Add the detection of more than 100 models and their device-specific values, settings, alarms, notifications and warnings
+- (alexhass) Add writable settings (selects and switches), buttons, the shut-off valve and the firmware update
+- (alexhass) Add the statistics of the SafeFloor (temperature and humidity: minimum, maximum, average and the measurements as JSON), fetched every 12 hours
+- (alexhass) A rejected or expired session token leads to a new login; a temporary failure keeps the last values, and the polling backs off up to 15 minutes
+- (alexhass) Values the device has not applied yet are shown right away, and broken status answers of the cloud are ignored
+- (alexhass) The adapter names itself in the User-Agent instead of imitating the iOS app
 
 ### 1.0.5 (2026-09-16)
 

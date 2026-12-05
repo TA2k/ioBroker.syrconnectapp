@@ -1,3 +1,7 @@
+'use strict';
+
+/** Setup of mocha: chai with should, sinon-chai and chai-as-promised; an unhandled rejection fails the run. */
+
 // Don't silently swallow unhandled rejections
 process.on('unhandledRejection', e => {
     throw e;

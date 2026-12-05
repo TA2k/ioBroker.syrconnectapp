@@ -1,6 +1,12 @@
 {
-    "App Password": "Senha de app",
-    "App Username": "Nome de usuário do aplicativo",
-    "Backend / App": "Back-end / aplicativo",
-    "Update interval (in minutes)": "Intervalo de atualização (em minutos)"
+    "App": "Aplicação",
+    "Cloud (app account)": "Nuvem (conta da aplicação)",
+    "Cloud: at least 60 seconds. Local network: at least 10 seconds.": "Nuvem: pelo menos 60 segundos. Rede local: pelo menos 10 segundos.",
+    "Connection": "Ligação",
+    "IP address or host name of the device": "Endereço IP ou nome do anfitrião do dispositivo",
+    "Local network (device)": "Rede local (dispositivo)",
+    "Model of the device": "Modelo do dispositivo",
+    "Password of the app": "Palavra-passe da aplicação",
+    "Update interval (in seconds)": "Intervalo de atualização (em segundos)",
+    "Username of the app": "Nome de utilizador da aplicação"
 }

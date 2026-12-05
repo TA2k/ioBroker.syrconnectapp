@@ -1,6 +1,12 @@
 {
-    "App Password": "应用密码",
-    "App Username": "应用用户名",
-    "Backend / App": "后端 / 应用",
-    "Update interval (in minutes)": "更新间隔（分钟）"
+    "App": "应用",
+    "Cloud (app account)": "云（应用账户）",
+    "Cloud: at least 60 seconds. Local network: at least 10 seconds.": "云：至少 60 秒。本地网络：至少 10 秒。",
+    "Connection": "连接",
+    "IP address or host name of the device": "设备的 IP 地址或主机名",
+    "Local network (device)": "本地网络（设备）",
+    "Model of the device": "设备型号",
+    "Password of the app": "应用密码",
+    "Update interval (in seconds)": "更新间隔（秒）",
+    "Username of the app": "应用用户名"
 }

@@ -1,6 +1,12 @@
 {
-    "App Password": "App-wachtwoord",
-    "App Username": "App-gebruikersnaam",
-    "Backend / App": "Backend / app",
-    "Update interval (in minutes)": "Update-interval (in minuten)"
+    "App": "App",
+    "Cloud (app account)": "Cloud (app-account)",
+    "Cloud: at least 60 seconds. Local network: at least 10 seconds.": "Cloud: minimaal 60 seconden. Lokaal netwerk: minimaal 10 seconden.",
+    "Connection": "Verbinding",
+    "IP address or host name of the device": "IP-adres of hostnaam van het apparaat",
+    "Local network (device)": "Lokaal netwerk (apparaat)",
+    "Model of the device": "Model van het apparaat",
+    "Password of the app": "Wachtwoord van de app",
+    "Update interval (in seconds)": "Update-interval (in seconden)",
+    "Username of the app": "Gebruikersnaam van de app"
 }

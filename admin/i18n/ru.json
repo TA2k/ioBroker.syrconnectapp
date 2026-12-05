@@ -1,6 +1,12 @@
 {
-    "App Password": "Пароль приложения",
-    "App Username": "Имя пользователя приложения",
-    "Backend / App": "Бэкенд / приложение",
-    "Update interval (in minutes)": "Интервал обновления (в минутах)"
+    "App": "Приложение",
+    "Cloud (app account)": "Облако (учётная запись приложения)",
+    "Cloud: at least 60 seconds. Local network: at least 10 seconds.": "Облако: не менее 60 секунд. Локальная сеть: не менее 10 секунд.",
+    "Connection": "Подключение",
+    "IP address or host name of the device": "IP-адрес или имя хоста устройства",
+    "Local network (device)": "Локальная сеть (устройство)",
+    "Model of the device": "Модель устройства",
+    "Password of the app": "Пароль приложения",
+    "Update interval (in seconds)": "Интервал обновления (в секундах)",
+    "Username of the app": "Имя пользователя приложения"
 }

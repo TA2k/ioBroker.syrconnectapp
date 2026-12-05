@@ -1,6 +1,12 @@
 {
-    "App Password": "Пароль додатка",
-    "App Username": "Ім'я користувача додатка",
-    "Backend / App": "Бекенд / додаток",
-    "Update interval (in minutes)": "Інтервал оновлення (в хвилинах)"
+    "App": "Застосунок",
+    "Cloud (app account)": "Хмара (обліковий запис застосунку)",
+    "Cloud: at least 60 seconds. Local network: at least 10 seconds.": "Хмара: щонайменше 60 секунд. Локальна мережа: щонайменше 10 секунд.",
+    "Connection": "Підключення",
+    "IP address or host name of the device": "IP-адреса або ім'я хоста пристрою",
+    "Local network (device)": "Локальна мережа (пристрій)",
+    "Model of the device": "Модель пристрою",
+    "Password of the app": "Пароль застосунку",
+    "Update interval (in seconds)": "Інтервал оновлення (у секундах)",
+    "Username of the app": "Ім'я користувача застосунку"
 }
